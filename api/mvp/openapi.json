@@ -1,0 +1,1974 @@
+{
+  "openapi": "3.0.3",
+  "info": {
+    "title": "Мы скидываемся — MVP API",
+    "version": "1.0.0-mvp",
+    "description": "Минимальный сценарий: войти, создать группу, добавить друзей или участников без аккаунта, записать расходы, посчитать долги на клиенте и подтвердить возвраты.\n\nСервер хранит исходные данные; доли, балансы и минимум переводов вычисляет приложение. Полный набор для расчёта — GET /groups/{groupId}/snapshot, без пагинации. contributions — взносы плательщиков, shares — готовые доли расходов. Все суммы — целые копейки, валюта — RUB; даты — UTC. Сервер проверяет права, участников и равенство итогов одной покупки, но не рассчитывает долг и не проверяет алгоритм деления.\n\nФинансовые изменения требуют If-Match из ETag снимка. Проверка версии и запись атомарны. 412 — получить свежий снимок и пересчитать; 428 — отсутствует If-Match. Idempotency-Key защищает от дубликатов: повтор того же запроса возвращает исходный результат до проверки устаревшей версии, но после проверки прав. После записи клиент синхронизирует снимок.\n\nДля защищённых методов нужен Bearer-токен. Access token — 15 минут, refresh — 30 дней. Обновление токена одноразовое; при потере ответа нужен новый вход. Пароли хранятся как защищённые хеши, токены устройства — в Keychain/Keystore. Чужая группа — 404; недостающая роль внутри доступной группы — 403. Секреты не журналируются, ответы с личными данными — Cache-Control: no-store.\n\nВозврат pending резервируется только в клиентском плане; баланс меняется после confirmed. Сервер проверяет полномочия и версию, но не сумму вычисленного долга. Без сети доступен лишь сохранённый снимок. Банк и реальные переводы находятся вне приложения.\n\nВ MVP нет Google-входа, реквизитов, QR, подписки, рекламы, напоминаний, файлов, аудита правок и управления жизненным циклом группы. Участники без аккаунта учитываются владельцем, но привязка аккаунта отложена. Список и детали расходов, текущая история возвратов, поиск и фильтры по человеку/дате строятся на клиенте из снимка. Адрес сервера и примеры условные."
+  },
+  "servers": [
+    {
+      "url": "https://api.example.com/api/v1",
+      "description": "Условный адрес сервера проекта."
+    }
+  ],
+  "security": [
+    {
+      "BearerAuth": []
+    }
+  ],
+  "paths": {
+    "/auth/register": {
+      "post": {
+        "summary": "Создать аккаунт",
+        "description": "Создаёт аккаунт и сессию. Занятый телефон — 409. SMS-подтверждения пока нет.",
+        "security": [],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "name",
+                  "phone",
+                  "password"
+                ],
+                "properties": {
+                  "name": {
+                    "type": "string",
+                    "minLength": 1,
+                    "example": "Аня"
+                  },
+                  "phone": {
+                    "type": "string",
+                    "example": "+79001234567"
+                  },
+                  "password": {
+                    "type": "string",
+                    "minLength": 8,
+                    "writeOnly": true,
+                    "example": "Demo_password_2026"
+                  }
+                },
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Успешно.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuthResult"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "422": {
+            "$ref": "#/components/responses/ValidationError"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "default": {
+            "$ref": "#/components/responses/OtherError"
+          }
+        }
+      }
+    },
+    "/auth/login": {
+      "post": {
+        "summary": "Войти по телефону и паролю",
+        "description": "Проверяет телефон и пароль. При ошибке — 401 без уточнения, какое поле неверно.",
+        "security": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "phone",
+                  "password"
+                ],
+                "properties": {
+                  "phone": {
+                    "type": "string",
+                    "example": "+79001234567"
+                  },
+                  "password": {
+                    "type": "string",
+                    "minLength": 1,
+                    "writeOnly": true,
+                    "example": "Demo_password_2026"
+                  }
+                },
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Успешно.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuthResult"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "422": {
+            "$ref": "#/components/responses/ValidationError"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "default": {
+            "$ref": "#/components/responses/OtherError"
+          }
+        }
+      }
+    },
+    "/auth/refresh": {
+      "post": {
+        "summary": "Обновить сессию",
+        "description": "Меняет refresh token на новую пару токенов. Использованный токен повторять нельзя; при потере ответа нужен новый вход.",
+        "security": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "refresh_token"
+                ],
+                "properties": {
+                  "refresh_token": {
+                    "type": "string",
+                    "minLength": 1,
+                    "writeOnly": true,
+                    "example": "demo_refresh_token_do_not_use"
+                  }
+                },
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Успешно.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuthResult"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "422": {
+            "$ref": "#/components/responses/ValidationError"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "default": {
+            "$ref": "#/components/responses/OtherError"
+          }
+        }
+      }
+    },
+    "/auth/logout": {
+      "post": {
+        "summary": "Завершить текущую сессию",
+        "description": "Отзывает текущую сессию. При повторе с отозванным токеном 401 также означает завершённый выход. Без сети приложение очищает только локальные данные.",
+        "responses": {
+          "204": {
+            "description": "Успешно, без тела ответа."
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "default": {
+            "$ref": "#/components/responses/OtherError"
+          }
+        }
+      }
+    },
+    "/groups": {
+      "get": {
+        "summary": "Получить свои группы",
+        "description": "Возвращает только метаданные своих групп. Балансы списка клиент рассчитывает по снимкам. Сортировка created_at DESC, id DESC; пустой список — 200.",
+        "parameters": [
+          {
+            "name": "q",
+            "in": "query",
+            "description": "Поиск по части названия.",
+            "schema": {
+              "type": "string",
+              "example": "Сочи"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/Limit"
+          },
+          {
+            "$ref": "#/components/parameters/Cursor"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Успешно.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GroupPage"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "default": {
+            "$ref": "#/components/responses/OtherError"
+          }
+        }
+      },
+      "post": {
+        "summary": "Создать группу",
+        "description": "Создаёт группу и участника-владельца, связанного с текущим аккаунтом.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "name": {
+                    "type": "string",
+                    "minLength": 1,
+                    "example": "Отпуск в Сочи"
+                  },
+                  "currency": {
+                    "type": "string",
+                    "enum": [
+                      "RUB"
+                    ],
+                    "example": "RUB"
+                  }
+                },
+                "additionalProperties": false,
+                "required": [
+                  "name"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Успешно.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Group"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "422": {
+            "$ref": "#/components/responses/ValidationError"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "default": {
+            "$ref": "#/components/responses/OtherError"
+          }
+        }
+      }
+    },
+    "/groups/{groupId}/snapshot": {
+      "get": {
+        "summary": "Получить все данные группы для расчётов",
+        "description": "Только участник группы. Полный согласованный снимок одной revision: метаданные, все участники, действующие траты и все возвраты. Без серверных итогов и пагинации. Клиент использует сохранённые shares для баланса и сам формирует минимум переводов.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/groupId"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Успешно.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GroupSnapshot"
+                }
+              }
+            },
+            "headers": {
+              "ETag": {
+                "description": "Текущая revision группы в кавычках; это версия данных, не рассчитанного плана.",
+                "schema": {
+                  "type": "string",
+                  "example": "\"8\""
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "default": {
+            "$ref": "#/components/responses/OtherError"
+          }
+        }
+      }
+    },
+    "/groups/{groupId}/members": {
+      "post": {
+        "summary": "Добавить участника без аккаунта",
+        "description": "Только владелец группы. Создаёт участника с user_id=null. Его взносы и возвраты вносит владелец. Совпадение имени не объединяет записи; привязка аккаунта вне MVP.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/groupId"
+          },
+          {
+            "$ref": "#/components/parameters/Revision"
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "name": {
+                    "type": "string",
+                    "minLength": 1,
+                    "example": "Боря"
+                  }
+                },
+                "additionalProperties": false,
+                "required": [
+                  "name"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Успешно.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Member"
+                }
+              }
+            },
+            "headers": {
+              "ETag": {
+                "description": "Текущая revision группы в кавычках; это версия данных, не рассчитанного плана.",
+                "schema": {
+                  "type": "string",
+                  "example": "\"8\""
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "422": {
+            "$ref": "#/components/responses/ValidationError"
+          },
+          "412": {
+            "$ref": "#/components/responses/RevisionConflict"
+          },
+          "428": {
+            "$ref": "#/components/responses/RevisionRequired"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "default": {
+            "$ref": "#/components/responses/OtherError"
+          }
+        }
+      }
+    },
+    "/groups/{groupId}/invitations": {
+      "post": {
+        "summary": "Создать приглашение в группу",
+        "description": "Только владелец. Обычная ссылка для вступления, срок — 7 дней.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/groupId"
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "responses": {
+          "201": {
+            "description": "Успешно.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Invitation"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "default": {
+            "$ref": "#/components/responses/OtherError"
+          }
+        }
+      }
+    },
+    "/invitations/{invitationCode}": {
+      "get": {
+        "summary": "Посмотреть приглашение",
+        "description": "Для вошедшего пользователя с кодом. Показывает название группы и срок обычного приглашения. Истёкшее — 410.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/invitationCode"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Успешно.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InvitationPreview"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "410": {
+            "$ref": "#/components/responses/Gone"
+          },
+          "default": {
+            "$ref": "#/components/responses/OtherError"
+          }
+        }
+      }
+    },
+    "/invitations/{invitationCode}/accept": {
+      "post": {
+        "summary": "Принять приглашение",
+        "description": "По действующему приглашению добавляет аккаунт в группу. Уже существующее членство возвращается без дубликата. Не объединяет аккаунт с участником без аккаунта по совпадению имени.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/invitationCode"
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Успешно.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InvitationResult"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "410": {
+            "$ref": "#/components/responses/Gone"
+          },
+          "default": {
+            "$ref": "#/components/responses/OtherError"
+          }
+        }
+      }
+    },
+    "/groups/{groupId}/expenses": {
+      "post": {
+        "summary": "Сохранить трату, взносы и готовые доли",
+        "description": "Любой участник группы. Клиент передаёт готовые shares. Сервер проверяет активные member_id, отсутствие повторов, amount>0, contributions>0, shares>=0 и совпадение обоих итогов с amount_minor. Доли и долг сервер не рассчитывает. Автор и время назначаются сервером.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/groupId"
+          },
+          {
+            "$ref": "#/components/parameters/Revision"
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ExpenseData"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Успешно.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Expense"
+                }
+              }
+            },
+            "headers": {
+              "ETag": {
+                "description": "Текущая revision группы в кавычках; это версия данных, не рассчитанного плана.",
+                "schema": {
+                  "type": "string",
+                  "example": "\"8\""
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "422": {
+            "$ref": "#/components/responses/ValidationError"
+          },
+          "412": {
+            "$ref": "#/components/responses/RevisionConflict"
+          },
+          "428": {
+            "$ref": "#/components/responses/RevisionRequired"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "default": {
+            "$ref": "#/components/responses/OtherError"
+          }
+        }
+      }
+    },
+    "/groups/{groupId}/expenses/{expenseId}": {
+      "put": {
+        "summary": "Заменить свою трату",
+        "description": "Только автор. Полная замена со всеми взносами и готовыми долями; проверки как при создании. Уже подтверждённые возвраты не отменяются. После изменения клиент пересчитывает снимок.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/groupId"
+          },
+          {
+            "$ref": "#/components/parameters/expenseId"
+          },
+          {
+            "$ref": "#/components/parameters/Revision"
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ExpenseData"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Успешно.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Expense"
+                }
+              }
+            },
+            "headers": {
+              "ETag": {
+                "description": "Текущая revision группы в кавычках; это версия данных, не рассчитанного плана.",
+                "schema": {
+                  "type": "string",
+                  "example": "\"8\""
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "422": {
+            "$ref": "#/components/responses/ValidationError"
+          },
+          "412": {
+            "$ref": "#/components/responses/RevisionConflict"
+          },
+          "428": {
+            "$ref": "#/components/responses/RevisionRequired"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "default": {
+            "$ref": "#/components/responses/OtherError"
+          }
+        }
+      },
+      "delete": {
+        "summary": "Удалить свою трату",
+        "description": "Только автор. Удаляет трату из действующего снимка, не затрагивая подтверждённые возвраты. После синхронизации клиент пересчитывает баланс.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/groupId"
+          },
+          {
+            "$ref": "#/components/parameters/expenseId"
+          },
+          {
+            "$ref": "#/components/parameters/Revision"
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Успешно, без тела ответа.",
+            "headers": {
+              "ETag": {
+                "description": "Текущая revision группы в кавычках; это версия данных, не рассчитанного плана.",
+                "schema": {
+                  "type": "string",
+                  "example": "\"8\""
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "412": {
+            "$ref": "#/components/responses/RevisionConflict"
+          },
+          "428": {
+            "$ref": "#/components/responses/RevisionRequired"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "default": {
+            "$ref": "#/components/responses/OtherError"
+          }
+        }
+      }
+    },
+    "/groups/{groupId}/repayments": {
+      "post": {
+        "summary": "Записать фактический перевод",
+        "description": "Свой sender_member_id либо участник без аккаунта, представляемый владельцем. Стороны различны и активны в группе. Клиент проверяет остаток минимального плана; сервер только полномочия, положительную сумму и If-Match. Создаёт pending. Представительство определяется по created_by и связи member.user_id.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/groupId"
+          },
+          {
+            "$ref": "#/components/parameters/Revision"
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "sender_member_id": {
+                    "type": "string",
+                    "format": "uuid",
+                    "example": "44444444-4444-4444-8444-444444444444"
+                  },
+                  "recipient_member_id": {
+                    "type": "string",
+                    "format": "uuid",
+                    "example": "33333333-3333-4333-8333-333333333333"
+                  },
+                  "amount_minor": {
+                    "type": "integer",
+                    "example": 20000,
+                    "minimum": 1,
+                    "maximum": 9007199254740991
+                  }
+                },
+                "additionalProperties": false,
+                "required": [
+                  "sender_member_id",
+                  "recipient_member_id",
+                  "amount_minor"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Успешно.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Repayment"
+                }
+              }
+            },
+            "headers": {
+              "ETag": {
+                "description": "Текущая revision группы в кавычках; это версия данных, не рассчитанного плана.",
+                "schema": {
+                  "type": "string",
+                  "example": "\"8\""
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "422": {
+            "$ref": "#/components/responses/ValidationError"
+          },
+          "412": {
+            "$ref": "#/components/responses/RevisionConflict"
+          },
+          "428": {
+            "$ref": "#/components/responses/RevisionRequired"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "default": {
+            "$ref": "#/components/responses/OtherError"
+          }
+        }
+      }
+    },
+    "/groups/{groupId}/repayments/{repaymentId}/decision": {
+      "put": {
+        "summary": "Подтвердить или отклонить возврат",
+        "description": "Только зарегистрированный получатель или владелец за получателя без аккаунта. Сервер меняет pending на confirmed/rejected без расчёта долга. Повтор того же решения возвращает запись, противоположное после обработки — 409. При потере ответа сначала повторить тот же ключ: он обрабатывается до If-Match. Реальный перевод не меняет стороны при новом плане.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/groupId"
+          },
+          {
+            "$ref": "#/components/parameters/repaymentId"
+          },
+          {
+            "$ref": "#/components/parameters/Revision"
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "decision": {
+                    "type": "string",
+                    "enum": [
+                      "confirm",
+                      "reject"
+                    ],
+                    "example": "confirm"
+                  }
+                },
+                "additionalProperties": false,
+                "required": [
+                  "decision"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Успешно.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Repayment"
+                }
+              }
+            },
+            "headers": {
+              "ETag": {
+                "description": "Текущая revision группы в кавычках; это версия данных, не рассчитанного плана.",
+                "schema": {
+                  "type": "string",
+                  "example": "\"8\""
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "422": {
+            "$ref": "#/components/responses/ValidationError"
+          },
+          "412": {
+            "$ref": "#/components/responses/RevisionConflict"
+          },
+          "428": {
+            "$ref": "#/components/responses/RevisionRequired"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "default": {
+            "$ref": "#/components/responses/OtherError"
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "BearerAuth": {
+        "type": "http",
+        "scheme": "bearer",
+        "description": "Access token из ответа входа."
+      }
+    },
+    "parameters": {
+      "groupId": {
+        "name": "groupId",
+        "in": "path",
+        "required": true,
+        "description": "Группа, доступная текущему участнику.",
+        "schema": {
+          "type": "string",
+          "format": "uuid",
+          "example": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+        }
+      },
+      "expenseId": {
+        "name": "expenseId",
+        "in": "path",
+        "required": true,
+        "description": "Трата указанной группы.",
+        "schema": {
+          "type": "string",
+          "format": "uuid",
+          "example": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+        }
+      },
+      "repaymentId": {
+        "name": "repaymentId",
+        "in": "path",
+        "required": true,
+        "description": "Возврат указанной группы.",
+        "schema": {
+          "type": "string",
+          "format": "uuid",
+          "example": "cccccccc-cccc-4ccc-8ccc-cccccccccccc"
+        }
+      },
+      "invitationCode": {
+        "name": "invitationCode",
+        "in": "path",
+        "required": true,
+        "schema": {
+          "type": "string",
+          "example": "demo_invitation_code_not_valid_12345678"
+        },
+        "description": "Секретный код из приглашения. Не записывать в журналы."
+      },
+      "Revision": {
+        "name": "If-Match",
+        "in": "header",
+        "required": true,
+        "description": "ETag снимка группы, например \"7\". Сервер сравнивает только версию данных, не долг и не план. Несовпадение — 412.",
+        "schema": {
+          "type": "string",
+          "example": "\"7\""
+        }
+      },
+      "IdempotencyKey": {
+        "name": "Idempotency-Key",
+        "in": "header",
+        "required": true,
+        "description": "UUID операции. При потере ответа повторять тот же путь, тело и If-Match с тем же ключом. Другое содержимое с тем же ключом — 409. Успешный повтор возвращается до проверки устаревшего If-Match, но после проверки прав.",
+        "schema": {
+          "type": "string",
+          "format": "uuid",
+          "example": "dddddddd-dddd-4ddd-8ddd-dddddddddddd"
+        }
+      },
+      "Limit": {
+        "name": "limit",
+        "in": "query",
+        "schema": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100,
+          "default": 20
+        },
+        "description": "Размер страницы."
+      },
+      "Cursor": {
+        "name": "cursor",
+        "in": "query",
+        "schema": {
+          "type": "string"
+        },
+        "description": "next_cursor предыдущей страницы с теми же фильтрами; null означает конец."
+      }
+    },
+    "responses": {
+      "BadRequest": {
+        "description": "Неверный запрос, фильтр или заголовок.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ApiError"
+            }
+          }
+        }
+      },
+      "Unauthorized": {
+        "description": "Нет действующей сессии или неверные данные входа.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ApiError"
+            }
+          }
+        }
+      },
+      "Forbidden": {
+        "description": "Недостаточно прав; для удаления аккаунта также может требоваться недавний вход.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ApiError"
+            }
+          }
+        }
+      },
+      "NotFound": {
+        "description": "Запись не найдена или недоступна.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ApiError"
+            }
+          }
+        }
+      },
+      "Conflict": {
+        "description": "Конфликт данных, статуса записи, привязки или ключа операции.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ApiError"
+            }
+          }
+        }
+      },
+      "Gone": {
+        "description": "Приглашение просрочено.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ApiError"
+            }
+          }
+        }
+      },
+      "RevisionConflict": {
+        "description": "Данные группы изменились. Получите новый снимок и пересчитайте данные на клиенте.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ApiError"
+            }
+          }
+        }
+      },
+      "ValidationError": {
+        "description": "Недопустимые значения или не сходятся суммы одной записи.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ApiError"
+            }
+          }
+        }
+      },
+      "RevisionRequired": {
+        "description": "Не передан обязательный If-Match.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ApiError"
+            }
+          }
+        }
+      },
+      "OtherError": {
+        "description": "429 — слишком много запросов; 500/503 — временная ошибка сервера. При неизвестном результате записи повторять безопасно.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ApiError"
+            }
+          }
+        }
+      }
+    },
+    "schemas": {
+      "User": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "phone",
+          "phone_verified",
+          "initials",
+          "created_at"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "example": "11111111-1111-4111-8111-111111111111"
+          },
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "example": "Аня"
+          },
+          "phone": {
+            "type": "string",
+            "nullable": true,
+            "example": "+79001234567"
+          },
+          "phone_verified": {
+            "type": "boolean",
+            "description": "В первой версии false: SMS-проверки нет.",
+            "example": false
+          },
+          "initials": {
+            "type": "string",
+            "example": "А"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "example": "2026-11-28T10:00:00Z"
+          }
+        },
+        "additionalProperties": false
+      },
+      "AuthResult": {
+        "type": "object",
+        "required": [
+          "user",
+          "session_id",
+          "access_token",
+          "token_type",
+          "expires_in",
+          "refresh_token",
+          "refresh_expires_in"
+        ],
+        "properties": {
+          "user": {
+            "$ref": "#/components/schemas/User"
+          },
+          "session_id": {
+            "type": "string",
+            "format": "uuid",
+            "example": "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee"
+          },
+          "access_token": {
+            "type": "string",
+            "example": "demo_access_token_do_not_use"
+          },
+          "token_type": {
+            "type": "string",
+            "enum": [
+              "Bearer"
+            ],
+            "example": "Bearer"
+          },
+          "expires_in": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Срок access token в секундах.",
+            "example": 900
+          },
+          "refresh_token": {
+            "type": "string",
+            "example": "demo_refresh_token_do_not_use"
+          },
+          "refresh_expires_in": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Срок refresh token в секундах.",
+            "example": 2592000
+          }
+        },
+        "additionalProperties": false
+      },
+      "ApiError": {
+        "type": "object",
+        "properties": {
+          "code": {
+            "type": "string",
+            "example": "REVISION_CONFLICT"
+          },
+          "message": {
+            "type": "string",
+            "example": "Данные изменились. Загрузите группу заново."
+          },
+          "field": {
+            "type": "string",
+            "example": "amount_minor",
+            "nullable": true
+          },
+          "request_id": {
+            "type": "string",
+            "format": "uuid",
+            "example": "dddddddd-dddd-4ddd-8ddd-dddddddddddd"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "code",
+          "message",
+          "field",
+          "request_id"
+        ]
+      },
+      "Member": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "example": "33333333-3333-4333-8333-333333333333"
+          },
+          "user_id": {
+            "type": "string",
+            "format": "uuid",
+            "example": "11111111-1111-4111-8111-111111111111",
+            "nullable": true,
+            "description": "null — участник без аккаунта; участник группы и аккаунт имеют разные id."
+          },
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "example": "Аня"
+          },
+          "role": {
+            "type": "string",
+            "enum": [
+              "owner",
+              "member"
+            ],
+            "example": "owner"
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "active",
+              "left",
+              "removed",
+              "anonymized"
+            ],
+            "example": "active",
+            "description": "Неактивные участники сохраняются для финансовой истории."
+          },
+          "joined_at": {
+            "type": "string",
+            "format": "date-time",
+            "example": "2026-11-30T10:00:00Z"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "user_id",
+          "name",
+          "role",
+          "state",
+          "joined_at"
+        ]
+      },
+      "Group": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "example": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+          },
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "example": "Отпуск в Сочи"
+          },
+          "currency": {
+            "type": "string",
+            "enum": [
+              "RUB"
+            ],
+            "example": "RUB"
+          },
+          "owner_member_id": {
+            "type": "string",
+            "format": "uuid",
+            "example": "33333333-3333-4333-8333-333333333333"
+          },
+          "archived": {
+            "type": "boolean",
+            "example": false
+          },
+          "revision": {
+            "type": "integer",
+            "example": 7,
+            "minimum": 1
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "example": "2026-11-30T10:00:00Z"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "name",
+          "currency",
+          "owner_member_id",
+          "archived",
+          "revision",
+          "created_at"
+        ],
+        "example": {
+          "id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+          "name": "Отпуск в Сочи",
+          "currency": "RUB",
+          "owner_member_id": "33333333-3333-4333-8333-333333333333",
+          "archived": false,
+          "revision": 7,
+          "created_at": "2026-11-30T10:00:00Z"
+        }
+      },
+      "Contribution": {
+        "type": "object",
+        "properties": {
+          "member_id": {
+            "type": "string",
+            "format": "uuid",
+            "example": "33333333-3333-4333-8333-333333333333"
+          },
+          "amount_minor": {
+            "type": "integer",
+            "example": 70000,
+            "minimum": 1,
+            "maximum": 9007199254740991
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "member_id",
+          "amount_minor"
+        ]
+      },
+      "Share": {
+        "type": "object",
+        "properties": {
+          "member_id": {
+            "type": "string",
+            "format": "uuid",
+            "example": "44444444-4444-4444-8444-444444444444"
+          },
+          "amount_minor": {
+            "type": "integer",
+            "example": 60000,
+            "minimum": 0,
+            "maximum": 9007199254740991,
+            "description": "Готовая доля в копейках, рассчитанная клиентом."
+          },
+          "weight": {
+            "type": "string",
+            "pattern": "^[0-9]+(\\.[0-9]+)?$",
+            "example": "2",
+            "description": "Положительный десятичный вес; обязателен только при split_mode=weights."
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "member_id",
+          "amount_minor"
+        ]
+      },
+      "ExpenseData": {
+        "type": "object",
+        "properties": {
+          "title": {
+            "type": "string",
+            "minLength": 1,
+            "example": "Обед"
+          },
+          "amount_minor": {
+            "type": "integer",
+            "example": 100000,
+            "minimum": 1,
+            "maximum": 9007199254740991
+          },
+          "currency": {
+            "type": "string",
+            "enum": [
+              "RUB"
+            ],
+            "example": "RUB",
+            "default": "RUB"
+          },
+          "contributions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Contribution"
+            },
+            "minItems": 1,
+            "description": "Кто сколько фактически внёс за покупку."
+          },
+          "split_mode": {
+            "type": "string",
+            "enum": [
+              "equal",
+              "amounts",
+              "weights"
+            ],
+            "example": "equal"
+          },
+          "shares": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Share"
+            },
+            "minItems": 1,
+            "description": "На кого и сколько приходится. Передаются клиентом уже в копейках."
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "title",
+          "amount_minor",
+          "contributions",
+          "split_mode",
+          "shares"
+        ],
+        "example": {
+          "title": "Обед",
+          "amount_minor": 100000,
+          "currency": "RUB",
+          "contributions": [
+            {
+              "member_id": "33333333-3333-4333-8333-333333333333",
+              "amount_minor": 70000
+            },
+            {
+              "member_id": "44444444-4444-4444-8444-444444444444",
+              "amount_minor": 30000
+            }
+          ],
+          "split_mode": "amounts",
+          "shares": [
+            {
+              "member_id": "33333333-3333-4333-8333-333333333333",
+              "amount_minor": 40000
+            },
+            {
+              "member_id": "44444444-4444-4444-8444-444444444444",
+              "amount_minor": 60000
+            }
+          ]
+        }
+      },
+      "Expense": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "example": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+          },
+          "group_id": {
+            "type": "string",
+            "format": "uuid",
+            "example": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+          },
+          "created_by": {
+            "type": "string",
+            "format": "uuid",
+            "example": "11111111-1111-4111-8111-111111111111"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "example": "2026-11-30T10:00:00Z"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time",
+            "example": "2026-11-30T10:00:00Z"
+          },
+          "deleted_at": {
+            "type": "string",
+            "format": "date-time",
+            "example": null,
+            "nullable": true
+          },
+          "data": {
+            "$ref": "#/components/schemas/ExpenseData"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "group_id",
+          "created_by",
+          "created_at",
+          "updated_at",
+          "deleted_at",
+          "data"
+        ],
+        "example": {
+          "id": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+          "group_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+          "created_by": "11111111-1111-4111-8111-111111111111",
+          "created_at": "2026-11-30T10:00:00Z",
+          "updated_at": "2026-11-30T10:00:00Z",
+          "deleted_at": null,
+          "data": {
+            "title": "Обед",
+            "amount_minor": 100000,
+            "currency": "RUB",
+            "contributions": [
+              {
+                "member_id": "33333333-3333-4333-8333-333333333333",
+                "amount_minor": 70000
+              },
+              {
+                "member_id": "44444444-4444-4444-8444-444444444444",
+                "amount_minor": 30000
+              }
+            ],
+            "split_mode": "amounts",
+            "shares": [
+              {
+                "member_id": "33333333-3333-4333-8333-333333333333",
+                "amount_minor": 40000
+              },
+              {
+                "member_id": "44444444-4444-4444-8444-444444444444",
+                "amount_minor": 60000
+              }
+            ]
+          }
+        }
+      },
+      "Repayment": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "example": "cccccccc-cccc-4ccc-8ccc-cccccccccccc"
+          },
+          "group_id": {
+            "type": "string",
+            "format": "uuid",
+            "example": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+          },
+          "sender_member_id": {
+            "type": "string",
+            "format": "uuid",
+            "example": "44444444-4444-4444-8444-444444444444"
+          },
+          "recipient_member_id": {
+            "type": "string",
+            "format": "uuid",
+            "example": "33333333-3333-4333-8333-333333333333"
+          },
+          "amount_minor": {
+            "type": "integer",
+            "example": 20000,
+            "minimum": 1,
+            "maximum": 9007199254740991
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "pending",
+              "confirmed",
+              "rejected"
+            ],
+            "example": "pending"
+          },
+          "created_by": {
+            "type": "string",
+            "format": "uuid",
+            "example": "22222222-2222-4222-8222-222222222222"
+          },
+          "decided_by": {
+            "type": "string",
+            "format": "uuid",
+            "example": null,
+            "nullable": true
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "example": "2026-11-30T10:00:00Z"
+          },
+          "decided_at": {
+            "type": "string",
+            "format": "date-time",
+            "example": null,
+            "nullable": true
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "group_id",
+          "sender_member_id",
+          "recipient_member_id",
+          "amount_minor",
+          "status",
+          "created_by",
+          "decided_by",
+          "created_at",
+          "decided_at"
+        ],
+        "example": {
+          "id": "cccccccc-cccc-4ccc-8ccc-cccccccccccc",
+          "group_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+          "sender_member_id": "44444444-4444-4444-8444-444444444444",
+          "recipient_member_id": "33333333-3333-4333-8333-333333333333",
+          "amount_minor": 20000,
+          "status": "pending",
+          "created_by": "22222222-2222-4222-8222-222222222222",
+          "decided_by": null,
+          "created_at": "2026-11-30T10:00:00Z",
+          "decided_at": null
+        }
+      },
+      "GroupSnapshot": {
+        "type": "object",
+        "properties": {
+          "group": {
+            "$ref": "#/components/schemas/Group"
+          },
+          "calculation_version": {
+            "type": "integer",
+            "example": 1,
+            "enum": [
+              1
+            ],
+            "description": "Версия клиентских правил UC10; сервер расчёт не выполняет."
+          },
+          "members": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Member"
+            },
+            "description": "Все участники, включая вышедших и обезличенных, чьи записи нужны для расчёта."
+          },
+          "expenses": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Expense"
+            },
+            "description": "Все действующие траты без пагинации; удалённые доступны только в истории."
+          },
+          "repayments": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Repayment"
+            },
+            "description": "Все возвраты, включая pending и rejected; фильтрует и учитывает клиент."
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "group",
+          "calculation_version",
+          "members",
+          "expenses",
+          "repayments"
+        ],
+        "example": {
+          "group": {
+            "id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+            "name": "Отпуск в Сочи",
+            "currency": "RUB",
+            "owner_member_id": "33333333-3333-4333-8333-333333333333",
+            "archived": false,
+            "revision": 7,
+            "created_at": "2026-11-30T10:00:00Z"
+          },
+          "calculation_version": 1,
+          "members": [
+            {
+              "id": "33333333-3333-4333-8333-333333333333",
+              "user_id": "11111111-1111-4111-8111-111111111111",
+              "name": "Аня",
+              "role": "owner",
+              "state": "active",
+              "joined_at": "2026-11-30T10:00:00Z"
+            },
+            {
+              "id": "44444444-4444-4444-8444-444444444444",
+              "user_id": "22222222-2222-4222-8222-222222222222",
+              "name": "Боря",
+              "role": "member",
+              "state": "active",
+              "joined_at": "2026-11-30T10:00:00Z"
+            },
+            {
+              "id": "55555555-5555-4555-8555-555555555555",
+              "user_id": null,
+              "name": "Вера",
+              "role": "member",
+              "state": "active",
+              "joined_at": "2026-11-30T10:00:00Z"
+            }
+          ],
+          "expenses": [
+            {
+              "id": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+              "group_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+              "created_by": "11111111-1111-4111-8111-111111111111",
+              "created_at": "2026-11-30T10:00:00Z",
+              "updated_at": "2026-11-30T10:00:00Z",
+              "deleted_at": null,
+              "data": {
+                "title": "Обед",
+                "amount_minor": 100000,
+                "currency": "RUB",
+                "contributions": [
+                  {
+                    "member_id": "33333333-3333-4333-8333-333333333333",
+                    "amount_minor": 70000
+                  },
+                  {
+                    "member_id": "44444444-4444-4444-8444-444444444444",
+                    "amount_minor": 30000
+                  }
+                ],
+                "split_mode": "amounts",
+                "shares": [
+                  {
+                    "member_id": "33333333-3333-4333-8333-333333333333",
+                    "amount_minor": 40000
+                  },
+                  {
+                    "member_id": "44444444-4444-4444-8444-444444444444",
+                    "amount_minor": 60000
+                  }
+                ]
+              }
+            }
+          ],
+          "repayments": [
+            {
+              "id": "cccccccc-cccc-4ccc-8ccc-cccccccccccc",
+              "group_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+              "sender_member_id": "44444444-4444-4444-8444-444444444444",
+              "recipient_member_id": "33333333-3333-4333-8333-333333333333",
+              "amount_minor": 20000,
+              "status": "pending",
+              "created_by": "22222222-2222-4222-8222-222222222222",
+              "decided_by": null,
+              "created_at": "2026-11-30T10:00:00Z",
+              "decided_at": null
+            }
+          ]
+        }
+      },
+      "Invitation": {
+        "type": "object",
+        "properties": {
+          "code": {
+            "type": "string",
+            "example": "demo_invitation_code_not_valid_12345678"
+          },
+          "url": {
+            "type": "string",
+            "format": "uri",
+            "example": "https://app.example.com/join/demo_invitation_code_not_valid_12345678"
+          },
+          "expires_at": {
+            "type": "string",
+            "format": "date-time",
+            "example": "2026-12-07T10:00:00Z"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "code",
+          "url",
+          "expires_at"
+        ]
+      },
+      "InvitationPreview": {
+        "type": "object",
+        "properties": {
+          "group_id": {
+            "type": "string",
+            "format": "uuid",
+            "example": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+          },
+          "group_name": {
+            "type": "string",
+            "example": "Отпуск в Сочи"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "join"
+            ],
+            "example": "join"
+          },
+          "expires_at": {
+            "type": "string",
+            "format": "date-time",
+            "example": "2026-12-07T10:00:00Z"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "group_id",
+          "group_name",
+          "kind",
+          "expires_at"
+        ],
+        "example": {
+          "group_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+          "group_name": "Отпуск в Сочи",
+          "kind": "join",
+          "expires_at": "2026-12-07T10:00:00Z"
+        }
+      },
+      "InvitationResult": {
+        "type": "object",
+        "properties": {
+          "group_id": {
+            "type": "string",
+            "format": "uuid",
+            "example": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "joined"
+            ],
+            "example": "joined"
+          },
+          "member_id": {
+            "type": "string",
+            "format": "uuid",
+            "example": "44444444-4444-4444-8444-444444444444"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "group_id",
+          "status",
+          "member_id"
+        ],
+        "example": {
+          "group_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+          "status": "joined",
+          "member_id": "44444444-4444-4444-8444-444444444444"
+        }
+      },
+      "GroupPage": {
+        "type": "object",
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Group"
+            }
+          },
+          "next_cursor": {
+            "type": "string",
+            "example": "opaque_cursor",
+            "nullable": true
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "items",
+          "next_cursor"
+        ]
+      }
+    }
+  }
+}

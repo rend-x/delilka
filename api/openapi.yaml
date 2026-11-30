@@ -1,0 +1,2009 @@
+openapi: 3.0.3
+info:
+  title: Мы скидываемся API
+  version: 2.0.0
+  description: 'Сервер хранит исходные данные, проверяет доступ и выдаёт их приложению. Доли, балансы, резервирование ожидающих
+    возвратов и минимальный план переводов рассчитывает клиент по UC10. Методов /debts, /balances и /calculate нет. План и
+    баланс серверу не передаются и на сервере не сохраняются.
+
+
+    Все суммы — целые копейки, валюта основной версии — RUB, даты — UTC. Участник группы имеет member_id, аккаунт — user_id.
+    Взносы нескольких плательщиков передаются как contributions, готовые доли потребителей — shares. Сервер проверяет ссылки,
+    неотрицательные суммы, отсутствие повторов и совпадение итогов одной покупки, но не пересчитывает равные/взвешенные доли
+    и не проверяет оптимальность плана.
+
+
+    GET /groups/{groupId}/snapshot возвращает полный согласованный набор исходных данных и ETag. Клиент не считает баланс
+    по неполной странице истории. revision группы увеличивается при изменении содержимого снимка. Изменения снимка с указанным
+    в методе If-Match требуют этой версии; проверка версии и сохранение выполняются одной транзакцией. После успеха клиент
+    загружает новый снимок. История и серверные метаданные формируются сервером, а не принимаются от клиента.
+
+
+    Проверка нулевого баланса перед выходом, удалением участника, архивированием и удалением аккаунта выполняется клиентом.
+    Сервер проверяет права, версии и отсутствие pending-возвратов, но не подтверждает нулевой баланс. Смена версии защищает
+    от конкурентных изменений, а не от ошибки или подмены клиентского расчёта. При создании возврата клиент проверяет остаток
+    плана; сервер проверяет стороны, полномочия, сумму и версию, но не ограничивает её вычисленным долгом. Два сохранения
+    с одной версией одновременно не проходят; после 412 нужен полный пересчёт.
+
+
+    Authorization: Bearer <access_token>. Access token — 15 минут, refresh token — 30 дней. В токенах клиент не хранит финансовые
+    расчёты. Неверные данные входа — общий 401; чужая группа — 404; недостающая роль внутри доступной группы — 403. В архиве
+    финансовые данные только для чтения; выход участника и повтор ранее выполненной операции допускаются. Пароли и токены
+    не журналируются. Ответы с персональными данными — Cache-Control: no-store; офлайн-кеш ведётся приложением отдельно по
+    аккаунтам. Токены устройства хранятся в Keychain/Keystore.
+
+
+    Все повторы записей защищены Idempotency-Key. Результат успешной операции сохраняется; одинаковый повтор не создаёт новую
+    запись и не меняет статус повторно. Для регистрации сохраняется привязка ключа к созданному аккаунту; когда исходная сессия
+    уже недействительна, повтор предлагает вход с 409 REGISTRATION_COMPLETED. Обновление refresh token — исключение: он одноразовый;
+    при потере ответа нужен повторный вход. После успешной записи или 412 клиент синхронизируется и пересчитывает план.
+
+
+    Напоминания о долгах планирует клиент локально по последнему снимку, с учётом правил и разрешений ОС. Гарантии фоновой
+    синхронизации нет: уведомление может опираться на устаревшие данные, поэтому текст общий, а по открытию выполняется синхронизация.
+    Сервер хранит правила, но не определяет должников и не запускает расчёты по расписанию. Push о новых записях может отправляться
+    по факту изменения без расчёта долгов.
+
+
+    Реклама загружается через SDK в списке групп и справке; на экранах трат, баланса, плана, реквизитов, перевода и подтверждения
+    возврата её нет. Подписка проверяется сервером у платёжного провайдера и отключает только рекламу; группы и основные функции
+    бесплатны. QR, буфер обмена и переход в банк — действия клиента. UC38–UC42 — развитие; распознавание, валютные пересчёты,
+    повторяющиеся записи, статистика и экспорт не получают фиктивных серверных методов в этом контракте. Адрес сервера, провайдеры
+    и примеры условные.'
+servers:
+- url: https://api.example.com/api/v1
+  description: Условный адрес сервера проекта.
+security:
+- BearerAuth: []
+paths:
+  /auth/register:
+    post:
+      summary: Создать аккаунт
+      description: Создаёт аккаунт и сессию. Занятый телефон — 409. SMS-подтверждения пока нет.
+      security: []
+      parameters:
+      - {$ref: '#/components/parameters/IdempotencyKey'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, phone, password]
+              properties:
+                name: {type: string, minLength: 1, example: Аня}
+                phone: {type: string, example: '+79001234567'}
+                password: {type: string, minLength: 8, writeOnly: true, example: Demo_password_2026}
+              additionalProperties: false
+      responses:
+        '201':
+          description: Успешно.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AuthResult'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '422': {$ref: '#/components/responses/ValidationError'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        default: {$ref: '#/components/responses/OtherError'}
+  /auth/login:
+    post:
+      summary: Войти по телефону и паролю
+      description: Проверяет телефон и пароль. При ошибке — 401 без уточнения, какое поле неверно.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [phone, password]
+              properties:
+                phone: {type: string, example: '+79001234567'}
+                password: {type: string, minLength: 1, writeOnly: true, example: Demo_password_2026}
+              additionalProperties: false
+      responses:
+        '200':
+          description: Успешно.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AuthResult'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '422': {$ref: '#/components/responses/ValidationError'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        default: {$ref: '#/components/responses/OtherError'}
+  /auth/google:
+    post:
+      summary: Войти через Google
+      description: Проверяет ID token Google и создаёт сессию. Аккаунты по совпадению email не объединяются.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [id_token]
+              properties:
+                id_token: {type: string, minLength: 1, writeOnly: true, example: demo_google_id_token_do_not_use}
+              additionalProperties: false
+      responses:
+        '200':
+          description: Успешно.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AuthResult'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '422': {$ref: '#/components/responses/ValidationError'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        default: {$ref: '#/components/responses/OtherError'}
+  /auth/refresh:
+    post:
+      summary: Обновить сессию
+      description: Меняет refresh token на новую пару токенов. Использованный токен повторять нельзя; при потере ответа нужен
+        новый вход.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [refresh_token]
+              properties:
+                refresh_token: {type: string, minLength: 1, writeOnly: true, example: demo_refresh_token_do_not_use}
+              additionalProperties: false
+      responses:
+        '200':
+          description: Успешно.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AuthResult'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '422': {$ref: '#/components/responses/ValidationError'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        default: {$ref: '#/components/responses/OtherError'}
+  /auth/logout:
+    post:
+      summary: Завершить текущую сессию
+      description: Отзывает текущую сессию и push-регистрацию. Без сети приложение выполняет только локальный выход.
+      responses:
+        '204':
+          description: Успешно, без тела ответа.
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        default: {$ref: '#/components/responses/OtherError'}
+  /me:
+    get:
+      summary: Получить свой профиль
+      description: Только профиль текущего аккаунта. Никаких рассчитанных балансов.
+      responses:
+        '200':
+          description: Успешно.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/User'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        default: {$ref: '#/components/responses/OtherError'}
+    patch:
+      summary: Изменить имя и аватар
+      description: Только свои данные. avatar_file_id — предварительно загруженный файл kind=avatar; null удаляет фото. Имя
+        и аватар обновляются в связанных участниках групп.
+      parameters:
+      - {$ref: '#/components/parameters/IdempotencyKey'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name: {type: string, minLength: 1, example: Аня}
+                avatar_file_id: {type: string, format: uuid, example: dddddddd-dddd-4ddd-8ddd-dddddddddddd, nullable: true}
+              additionalProperties: false
+              minProperties: 1
+      responses:
+        '200':
+          description: Успешно.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/User'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '422': {$ref: '#/components/responses/ValidationError'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        default: {$ref: '#/components/responses/OtherError'}
+  /me/deletion:
+    post:
+      summary: Удалить аккаунт
+      description: Нужен повторный вход не более 5 минут назад. Клиент заранее проверяет нулевой баланс во всех группах. Сервер
+        сверяет перечисленные версии всех доступных групп, отсутствие pending и владения активной группой; долги не вычисляет.
+        Личные данные и сессии удаляются, финансовая история остаётся обезличенной. Подписка отменяется отдельно у провайдера.
+      parameters:
+      - {$ref: '#/components/parameters/IdempotencyKey'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                group_revisions:
+                  type: array
+                  items:
+                    type: object
+                    properties:
+                      group_id: {type: string, format: uuid, example: aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa}
+                      revision: {type: integer, example: 7, minimum: 1}
+                    additionalProperties: false
+                    required: [group_id, revision]
+              additionalProperties: false
+              required: [group_revisions]
+      responses:
+        '204':
+          description: Успешно, без тела ответа.
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '422': {$ref: '#/components/responses/ValidationError'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '412': {$ref: '#/components/responses/RevisionConflict'}
+        default: {$ref: '#/components/responses/OtherError'}
+  /groups:
+    get:
+      summary: Получить свои группы
+      description: Только метаданные доступных групп. Личный баланс списка клиент рассчитывает из снимков групп. Сортировка
+        created_at DESC, id DESC.
+      parameters:
+      - name: q
+        in: query
+        description: Поиск по части названия.
+        schema: {type: string, example: Сочи}
+      - name: archived
+        in: query
+        description: false — активные; true — архивные; без параметра — все доступные.
+        schema: {type: boolean, example: false}
+      - {$ref: '#/components/parameters/Limit'}
+      - {$ref: '#/components/parameters/Cursor'}
+      responses:
+        '200':
+          description: Успешно.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/GroupPage'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        default: {$ref: '#/components/responses/OtherError'}
+    post:
+      summary: Создать группу
+      description: Создаёт группу и участника-владельца, связанного с текущим аккаунтом.
+      parameters:
+      - {$ref: '#/components/parameters/IdempotencyKey'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name: {type: string, minLength: 1, example: Отпуск в Сочи}
+                currency:
+                  type: string
+                  enum: [RUB]
+                  example: RUB
+              additionalProperties: false
+              required: [name]
+      responses:
+        '201':
+          description: Успешно.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Group'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '422': {$ref: '#/components/responses/ValidationError'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        default: {$ref: '#/components/responses/OtherError'}
+  /groups/{groupId}:
+    get:
+      summary: Получить метаданные группы
+      description: Только участник. Для расчётов нужен полный snapshot, а не этот ответ.
+      parameters:
+      - {$ref: '#/components/parameters/groupId'}
+      responses:
+        '200':
+          description: Успешно.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Group'}
+          headers:
+            ETag:
+              description: Текущая revision группы в кавычках; это версия данных, не рассчитанного плана.
+              schema: {type: string, example: '"8"'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        default: {$ref: '#/components/responses/OtherError'}
+    patch:
+      summary: Переименовать или архивировать группу
+      description: Только владелец. Нулевые балансы для архива проверяет клиент; сервер проверяет If-Match и отсутствие pending.
+        Архивные группы только для чтения. owner_member_id этим методом не меняется.
+      parameters:
+      - {$ref: '#/components/parameters/groupId'}
+      - {$ref: '#/components/parameters/Revision'}
+      - {$ref: '#/components/parameters/IdempotencyKey'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name: {type: string, minLength: 1, example: Поездка завершена}
+                archived:
+                  type: boolean
+                  enum: [true]
+                  example: true
+              additionalProperties: false
+              minProperties: 1
+      responses:
+        '200':
+          description: Успешно.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Group'}
+          headers:
+            ETag:
+              description: Текущая revision группы в кавычках; это версия данных, не рассчитанного плана.
+              schema: {type: string, example: '"8"'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '422': {$ref: '#/components/responses/ValidationError'}
+        '412': {$ref: '#/components/responses/RevisionConflict'}
+        '428': {$ref: '#/components/responses/RevisionRequired'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        default: {$ref: '#/components/responses/OtherError'}
+  /groups/{groupId}/snapshot:
+    get:
+      summary: Получить все данные группы для расчётов
+      description: 'Только участник. Согласованный снимок одной revision: все участники, действующие расходы и все возвраты.
+        Без пагинации и серверных итогов. Клиент вычисляет доли, балансы, резерв pending и минимальный план. Для уже сохранённых
+        трат использует сохранённые shares.'
+      parameters:
+      - {$ref: '#/components/parameters/groupId'}
+      responses:
+        '200':
+          description: Успешно.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/GroupSnapshot'}
+          headers:
+            ETag:
+              description: Текущая revision группы в кавычках; это версия данных, не рассчитанного плана.
+              schema: {type: string, example: '"8"'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        default: {$ref: '#/components/responses/OtherError'}
+  /groups/{groupId}/members:
+    post:
+      summary: Добавить участника без аккаунта
+      description: Только владелец активной группы. Создаёт member с user_id=null. Совпадение имени не объединяет людей. Реквизиты
+        задаются отдельным методом.
+      parameters:
+      - {$ref: '#/components/parameters/groupId'}
+      - {$ref: '#/components/parameters/Revision'}
+      - {$ref: '#/components/parameters/IdempotencyKey'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name: {type: string, minLength: 1, example: Боря}
+              additionalProperties: false
+              required: [name]
+      responses:
+        '201':
+          description: Успешно.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Member'}
+          headers:
+            ETag:
+              description: Текущая revision группы в кавычках; это версия данных, не рассчитанного плана.
+              schema: {type: string, example: '"8"'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '422': {$ref: '#/components/responses/ValidationError'}
+        '412': {$ref: '#/components/responses/RevisionConflict'}
+        '428': {$ref: '#/components/responses/RevisionRequired'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        default: {$ref: '#/components/responses/OtherError'}
+  /groups/{groupId}/members/{memberId}:
+    patch:
+      summary: Изменить имя участника без аккаунта
+      description: Только владелец; участник должен быть active с user_id=null. Зарегистрированный человек меняет профиль
+        через /me.
+      parameters:
+      - {$ref: '#/components/parameters/groupId'}
+      - {$ref: '#/components/parameters/memberId'}
+      - {$ref: '#/components/parameters/Revision'}
+      - {$ref: '#/components/parameters/IdempotencyKey'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name: {type: string, minLength: 1, example: Борис}
+              additionalProperties: false
+              required: [name]
+      responses:
+        '200':
+          description: Успешно.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Member'}
+          headers:
+            ETag:
+              description: Текущая revision группы в кавычках; это версия данных, не рассчитанного плана.
+              schema: {type: string, example: '"8"'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '422': {$ref: '#/components/responses/ValidationError'}
+        '412': {$ref: '#/components/responses/RevisionConflict'}
+        '428': {$ref: '#/components/responses/RevisionRequired'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        default: {$ref: '#/components/responses/OtherError'}
+    delete:
+      summary: Выйти или удалить участника
+      description: Своя запись — выход; владелец может удалить другого. Нулевой баланс проверяет клиент. Сервер сверяет версию,
+        отсутствие pending и что удаляемый не владелец. Запись становится неактивной, её id и история остаются в снимке. В
+        архиве выход допустим без финансовых изменений.
+      parameters:
+      - {$ref: '#/components/parameters/groupId'}
+      - {$ref: '#/components/parameters/memberId'}
+      - {$ref: '#/components/parameters/Revision'}
+      - {$ref: '#/components/parameters/IdempotencyKey'}
+      responses:
+        '204':
+          description: Успешно, без тела ответа.
+          headers:
+            ETag:
+              description: Текущая revision группы в кавычках; это версия данных, не рассчитанного плана.
+              schema: {type: string, example: '"8"'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '412': {$ref: '#/components/responses/RevisionConflict'}
+        '428': {$ref: '#/components/responses/RevisionRequired'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        default: {$ref: '#/components/responses/OtherError'}
+  /groups/{groupId}/invitations:
+    post:
+      summary: Создать приглашение в группу
+      description: Только владелец. Обычная ссылка для вступления, срок — 7 дней.
+      parameters:
+      - {$ref: '#/components/parameters/groupId'}
+      - {$ref: '#/components/parameters/IdempotencyKey'}
+      responses:
+        '201':
+          description: Успешно.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Invitation'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        default: {$ref: '#/components/responses/OtherError'}
+  /groups/{groupId}/members/{memberId}/link-invitations:
+    post:
+      summary: Пригласить занять существующую запись
+      description: Только владелец; участник active и пока без аккаунта. Привязка не меняет его id, взносы и доли.
+      parameters:
+      - {$ref: '#/components/parameters/groupId'}
+      - {$ref: '#/components/parameters/memberId'}
+      - {$ref: '#/components/parameters/IdempotencyKey'}
+      responses:
+        '201':
+          description: Успешно.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Invitation'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        default: {$ref: '#/components/responses/OtherError'}
+  /invitations/{invitationCode}:
+    get:
+      summary: Посмотреть приглашение
+      description: Вошедший пользователь с кодом. До вступления только название, тип приглашения и имя связываемой записи.
+        Истёкшее приглашение — 410.
+      parameters:
+      - {$ref: '#/components/parameters/invitationCode'}
+      responses:
+        '200':
+          description: Успешно.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/InvitationPreview'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '410': {$ref: '#/components/responses/Gone'}
+        default: {$ref: '#/components/responses/OtherError'}
+  /invitations/{invitationCode}/accept:
+    post:
+      summary: Принять приглашение
+      description: Обычная ссылка добавляет аккаунт в группу или возвращает прежнее членство без дубликата. Link-ссылка создаёт
+        pending-запрос владельцу. Совпадение имени не связывает записи автоматически; если аккаунт уже представлен другой
+        записью, link отклоняется с 409.
+      parameters:
+      - {$ref: '#/components/parameters/invitationCode'}
+      - {$ref: '#/components/parameters/IdempotencyKey'}
+      responses:
+        '200':
+          description: Успешно.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/InvitationResult'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '410': {$ref: '#/components/responses/Gone'}
+        default: {$ref: '#/components/responses/OtherError'}
+  /groups/{groupId}/link-requests:
+    get:
+      summary: Получить запросы привязки аккаунтов
+      description: Только владелец группы.
+      parameters:
+      - {$ref: '#/components/parameters/groupId'}
+      responses:
+        '200':
+          description: Успешно.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/LinkRequestList'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        default: {$ref: '#/components/responses/OtherError'}
+  /groups/{groupId}/link-requests/{requestId}/decision:
+    put:
+      summary: Подтвердить или отклонить привязку
+      description: Только владелец. При approve сервер связывает аккаунт с прежним member_id. Запись должна оставаться свободной,
+        аккаунт — не занимать другую запись. После привязки владелец больше не подтверждает личные действия за участника.
+      parameters:
+      - {$ref: '#/components/parameters/groupId'}
+      - {$ref: '#/components/parameters/requestId'}
+      - {$ref: '#/components/parameters/Revision'}
+      - {$ref: '#/components/parameters/IdempotencyKey'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                decision:
+                  type: string
+                  enum: [approve, reject]
+                  example: approve
+              additionalProperties: false
+              required: [decision]
+      responses:
+        '200':
+          description: Успешно.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/LinkRequest'}
+          headers:
+            ETag:
+              description: Текущая revision группы в кавычках; это версия данных, не рассчитанного плана.
+              schema: {type: string, example: '"8"'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '422': {$ref: '#/components/responses/ValidationError'}
+        '412': {$ref: '#/components/responses/RevisionConflict'}
+        '428': {$ref: '#/components/responses/RevisionRequired'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        default: {$ref: '#/components/responses/OtherError'}
+  /groups/{groupId}/owner-transfer:
+    put:
+      summary: Предложить передачу владения
+      description: Только текущий владелец. Цель — активный зарегистрированный участник группы; пока он не принял, владелец
+        не меняется.
+      parameters:
+      - {$ref: '#/components/parameters/groupId'}
+      - {$ref: '#/components/parameters/Revision'}
+      - {$ref: '#/components/parameters/IdempotencyKey'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                target_member_id: {type: string, format: uuid, example: 44444444-4444-4444-8444-444444444444}
+              additionalProperties: false
+              required: [target_member_id]
+      responses:
+        '200':
+          description: Успешно.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/OwnerTransfer'}
+          headers:
+            ETag:
+              description: Текущая revision группы в кавычках; это версия данных, не рассчитанного плана.
+              schema: {type: string, example: '"8"'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '422': {$ref: '#/components/responses/ValidationError'}
+        '412': {$ref: '#/components/responses/RevisionConflict'}
+        '428': {$ref: '#/components/responses/RevisionRequired'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        default: {$ref: '#/components/responses/OtherError'}
+  /groups/{groupId}/owner-transfer/decision:
+    put:
+      summary: Принять или отклонить владение
+      description: Только участник, которому предложена передача. Сервер сверяет текущие роли; accept меняет владельца атомарно.
+      parameters:
+      - {$ref: '#/components/parameters/groupId'}
+      - {$ref: '#/components/parameters/Revision'}
+      - {$ref: '#/components/parameters/IdempotencyKey'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                decision:
+                  type: string
+                  enum: [accept, reject]
+                  example: accept
+              additionalProperties: false
+              required: [decision]
+      responses:
+        '200':
+          description: Успешно.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/OwnerTransfer'}
+          headers:
+            ETag:
+              description: Текущая revision группы в кавычках; это версия данных, не рассчитанного плана.
+              schema: {type: string, example: '"8"'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '422': {$ref: '#/components/responses/ValidationError'}
+        '412': {$ref: '#/components/responses/RevisionConflict'}
+        '428': {$ref: '#/components/responses/RevisionRequired'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        default: {$ref: '#/components/responses/OtherError'}
+  /groups/{groupId}/expenses:
+    post:
+      summary: Сохранить трату, взносы и готовые доли
+      description: 'Любой участник активной группы. Клиент заранее рассчитывает shares по split_mode. Сервер проверяет: amount>0,
+        взносы>0, доли>=0, уникальные активные member_id и оба итога равны amount_minor. Равное или взвешенное деление сервер
+        не выполняет. Чеки должны иметь kind=receipt и относиться к этой группе. Автор и даты определяются сервером.'
+      parameters:
+      - {$ref: '#/components/parameters/groupId'}
+      - {$ref: '#/components/parameters/Revision'}
+      - {$ref: '#/components/parameters/IdempotencyKey'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ExpenseData'}
+      responses:
+        '201':
+          description: Успешно.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Expense'}
+          headers:
+            ETag:
+              description: Текущая revision группы в кавычках; это версия данных, не рассчитанного плана.
+              schema: {type: string, example: '"8"'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '422': {$ref: '#/components/responses/ValidationError'}
+        '412': {$ref: '#/components/responses/RevisionConflict'}
+        '428': {$ref: '#/components/responses/RevisionRequired'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        default: {$ref: '#/components/responses/OtherError'}
+  /groups/{groupId}/expenses/{expenseId}:
+    put:
+      summary: Заменить свою трату
+      description: Только автор в активной группе. Клиент пересчитывает доли перед отправкой; сервер проверяет целостность
+        как при создании. Предыдущая версия сохраняется в истории. Подтверждённые возвраты не отменяются.
+      parameters:
+      - {$ref: '#/components/parameters/groupId'}
+      - {$ref: '#/components/parameters/expenseId'}
+      - {$ref: '#/components/parameters/Revision'}
+      - {$ref: '#/components/parameters/IdempotencyKey'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ExpenseData'}
+      responses:
+        '200':
+          description: Успешно.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Expense'}
+          headers:
+            ETag:
+              description: Текущая revision группы в кавычках; это версия данных, не рассчитанного плана.
+              schema: {type: string, example: '"8"'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '422': {$ref: '#/components/responses/ValidationError'}
+        '412': {$ref: '#/components/responses/RevisionConflict'}
+        '428': {$ref: '#/components/responses/RevisionRequired'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        default: {$ref: '#/components/responses/OtherError'}
+    delete:
+      summary: Удалить свою трату
+      description: 'Только автор в активной группе. Мягкое удаление: трата исчезает из действующего снимка, но сохраняется
+        в истории. Новый баланс вычисляет клиент.'
+      parameters:
+      - {$ref: '#/components/parameters/groupId'}
+      - {$ref: '#/components/parameters/expenseId'}
+      - {$ref: '#/components/parameters/Revision'}
+      - {$ref: '#/components/parameters/IdempotencyKey'}
+      responses:
+        '204':
+          description: Успешно, без тела ответа.
+          headers:
+            ETag:
+              description: Текущая revision группы в кавычках; это версия данных, не рассчитанного плана.
+              schema: {type: string, example: '"8"'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '412': {$ref: '#/components/responses/RevisionConflict'}
+        '428': {$ref: '#/components/responses/RevisionRequired'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        default: {$ref: '#/components/responses/OtherError'}
+  /groups/{groupId}/repayments:
+    post:
+      summary: Записать фактический перевод
+      description: Свой sender_member_id либо участник без аккаунта, представляемый владельцем. Стороны различны и активны
+        в группе. Клиент проверяет остаток минимального плана; сервер только полномочия, положительную сумму и If-Match. Создаёт
+        pending. Представительство определяется по created_by и связи member.user_id.
+      parameters:
+      - {$ref: '#/components/parameters/groupId'}
+      - {$ref: '#/components/parameters/Revision'}
+      - {$ref: '#/components/parameters/IdempotencyKey'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                sender_member_id: {type: string, format: uuid, example: 44444444-4444-4444-8444-444444444444}
+                recipient_member_id: {type: string, format: uuid, example: 33333333-3333-4333-8333-333333333333}
+                amount_minor: {type: integer, example: 20000, minimum: 1, maximum: 9007199254740991}
+              additionalProperties: false
+              required: [sender_member_id, recipient_member_id, amount_minor]
+      responses:
+        '201':
+          description: Успешно.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Repayment'}
+          headers:
+            ETag:
+              description: Текущая revision группы в кавычках; это версия данных, не рассчитанного плана.
+              schema: {type: string, example: '"8"'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '422': {$ref: '#/components/responses/ValidationError'}
+        '412': {$ref: '#/components/responses/RevisionConflict'}
+        '428': {$ref: '#/components/responses/RevisionRequired'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        default: {$ref: '#/components/responses/OtherError'}
+  /groups/{groupId}/repayments/{repaymentId}/decision:
+    put:
+      summary: Подтвердить или отклонить возврат
+      description: 'Только зарегистрированный получатель или владелец за получателя без аккаунта. Сервер меняет pending на
+        confirmed/rejected без расчёта долга. Повтор того же решения возвращает запись, противоположное после обработки —
+        409. При потере ответа сначала повторить тот же ключ: он обрабатывается до If-Match. Реальный перевод не меняет стороны
+        при новом плане.'
+      parameters:
+      - {$ref: '#/components/parameters/groupId'}
+      - {$ref: '#/components/parameters/repaymentId'}
+      - {$ref: '#/components/parameters/Revision'}
+      - {$ref: '#/components/parameters/IdempotencyKey'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                decision:
+                  type: string
+                  enum: [confirm, reject]
+                  example: confirm
+              additionalProperties: false
+              required: [decision]
+      responses:
+        '200':
+          description: Успешно.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Repayment'}
+          headers:
+            ETag:
+              description: Текущая revision группы в кавычках; это версия данных, не рассчитанного плана.
+              schema: {type: string, example: '"8"'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '422': {$ref: '#/components/responses/ValidationError'}
+        '412': {$ref: '#/components/responses/RevisionConflict'}
+        '428': {$ref: '#/components/responses/RevisionRequired'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        default: {$ref: '#/components/responses/OtherError'}
+  /history:
+    get:
+      summary: Получить историю и изменения записей
+      description: Только доступные группы. Финансовые события неизменяемы; личные данные при удалении аккаунта обезличиваются.
+        Сортировка created_at DESC, id DESC. Для истории конкретной траты задать group_id и expense_id. Фильтр участника охватывает
+        взносы, доли и обе стороны возврата. Страницы истории не являются входом для полного расчёта баланса.
+      parameters:
+      - name: group_id
+        in: query
+        description: Одна доступная группа.
+        schema: {type: string, format: uuid, example: aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa}
+      - name: member_id
+        in: query
+        description: Участник; требует group_id.
+        schema: {type: string, format: uuid, example: 44444444-4444-4444-8444-444444444444}
+      - name: expense_id
+        in: query
+        description: История изменений одной траты; требует group_id.
+        schema: {type: string, format: uuid, example: bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb}
+      - name: from
+        in: query
+        description: Включительно, UTC. Клиент переводит выбранную дату из своего пояса.
+        schema: {type: string, format: date-time, example: '2026-11-30T10:00:00Z'}
+      - name: to
+        in: query
+        description: Не включительно, UTC; должно быть позже from.
+        schema: {type: string, format: date-time, example: '2026-12-01T10:00:00Z'}
+      - name: entity_type
+        in: query
+        description: Тип записи.
+        schema:
+          type: string
+          enum: [expense, repayment, member]
+          example: expense
+      - {$ref: '#/components/parameters/Limit'}
+      - {$ref: '#/components/parameters/Cursor'}
+      responses:
+        '200':
+          description: Успешно.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/HistoryPage'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '422': {$ref: '#/components/responses/ValidationError'}
+        default: {$ref: '#/components/responses/OtherError'}
+  /me/payment-details:
+    get:
+      summary: Получить свои реквизиты
+      description: Только свои данные. Реквизиты не влияют на расчёты. Нет реквизитов — поля null и version=0.
+      responses:
+        '200':
+          description: Успешно.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/PaymentDetails'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        default: {$ref: '#/components/responses/OtherError'}
+    put:
+      summary: Заменить свои реквизиты
+      description: Полная замена; все способы null удаляют реквизиты. Телефон СБП и банк задаются вместе. Сервер проверяет
+        формат и разрешённый платёжный URL; PIN/CVV не принимаются. expected_version защищает от перезаписи, несовпадение
+        — 409. Телефон входа не меняется.
+      parameters:
+      - {$ref: '#/components/parameters/IdempotencyKey'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                sbp_phone: {type: string, example: '+79001234567', nullable: true}
+                sbp_bank_name: {type: string, example: Банк получателя, nullable: true}
+                card_number: {type: string, example: '2200000000004412', nullable: true}
+                payment_url: {type: string, format: uri, example: 'https://payments.example.com/demo', nullable: true}
+                expected_version: {type: integer, example: 0, minimum: 0}
+              additionalProperties: false
+              required: [sbp_phone, sbp_bank_name, card_number, payment_url, expected_version]
+      responses:
+        '200':
+          description: Успешно.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/PaymentDetails'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '422': {$ref: '#/components/responses/ValidationError'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        default: {$ref: '#/components/responses/OtherError'}
+  /groups/{groupId}/members/{memberId}/payment-details:
+    get:
+      summary: Получить реквизиты участника
+      description: Любой зарегистрированный участник этой группы. Для перехода к переводу клиент сам выбирает получателя по
+        локальному плану; сервер долг не проверяет. Участник без аккаунта может не иметь реквизитов.
+      parameters:
+      - {$ref: '#/components/parameters/groupId'}
+      - {$ref: '#/components/parameters/memberId'}
+      responses:
+        '200':
+          description: Успешно.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/PaymentDetails'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        default: {$ref: '#/components/responses/OtherError'}
+    put:
+      summary: Указать реквизиты участника без аккаунта
+      description: Только владелец за активного участника с user_id=null. Полная замена как для своих реквизитов; проверяются
+        expected_version и версия группы. Реквизиты зарегистрированного пользователя меняет только он сам через /me/payment-details.
+      parameters:
+      - {$ref: '#/components/parameters/groupId'}
+      - {$ref: '#/components/parameters/memberId'}
+      - {$ref: '#/components/parameters/Revision'}
+      - {$ref: '#/components/parameters/IdempotencyKey'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                sbp_phone: {type: string, example: '+79001234567', nullable: true}
+                sbp_bank_name: {type: string, example: Банк получателя, nullable: true}
+                card_number: {type: string, example: '2200000000004412', nullable: true}
+                payment_url: {type: string, format: uri, example: 'https://payments.example.com/demo', nullable: true}
+                expected_version: {type: integer, example: 0, minimum: 0}
+              additionalProperties: false
+              required: [sbp_phone, sbp_bank_name, card_number, payment_url, expected_version]
+      responses:
+        '200':
+          description: Успешно.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/PaymentDetails'}
+          headers:
+            ETag:
+              description: Текущая revision группы в кавычках; это версия данных, не рассчитанного плана.
+              schema: {type: string, example: '"8"'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '422': {$ref: '#/components/responses/ValidationError'}
+        '412': {$ref: '#/components/responses/RevisionConflict'}
+        '428': {$ref: '#/components/responses/RevisionRequired'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        default: {$ref: '#/components/responses/OtherError'}
+  /me/settings:
+    get:
+      summary: Получить свои настройки
+      description: Настройки аккаунта, без расчётов. receive_reminders отдельно от уведомлений о событиях.
+      responses:
+        '200':
+          description: Успешно.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Settings'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        default: {$ref: '#/components/responses/OtherError'}
+    patch:
+      summary: Изменить настройки уведомлений
+      description: Только свои настройки. expected_version обязателен, конфликт — 409. Системные разрешения меняются на устройстве.
+      parameters:
+      - {$ref: '#/components/parameters/IdempotencyKey'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                notifications_enabled: {type: boolean, example: true}
+                receive_reminders: {type: boolean, example: true}
+                expected_version: {type: integer, example: 1, minimum: 1}
+              additionalProperties: false
+              required: [expected_version]
+      responses:
+        '200':
+          description: Успешно.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Settings'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '422': {$ref: '#/components/responses/ValidationError'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        default: {$ref: '#/components/responses/OtherError'}
+  /groups/{groupId}/reminder-rule:
+    put:
+      summary: Сохранить своё правило напоминаний
+      description: Любой участник активной группы. Сервер хранит правило, не проверяя положительный баланс. Клиенты читают
+        правила из snapshot и локально применяют UC26–UC27; ОС может ограничивать фоновые запуски.
+      parameters:
+      - {$ref: '#/components/parameters/groupId'}
+      - {$ref: '#/components/parameters/Revision'}
+      - {$ref: '#/components/parameters/IdempotencyKey'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                enabled: {type: boolean, example: true}
+                frequency_days:
+                  type: integer
+                  example: 3
+                  enum: [1, 3, 7]
+              additionalProperties: false
+              required: [enabled, frequency_days]
+      responses:
+        '200':
+          description: Успешно.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ReminderRule'}
+          headers:
+            ETag:
+              description: Текущая revision группы в кавычках; это версия данных, не рассчитанного плана.
+              schema: {type: string, example: '"8"'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '422': {$ref: '#/components/responses/ValidationError'}
+        '412': {$ref: '#/components/responses/RevisionConflict'}
+        '428': {$ref: '#/components/responses/RevisionRequired'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        default: {$ref: '#/components/responses/OtherError'}
+  /me/push-device:
+    put:
+      summary: Зарегистрировать устройство для уведомлений
+      description: Привязывает FCM/APNs-токен к текущей сессии для событий новых записей. При смене аккаунта прежняя привязка
+        удаляется. Напоминания по балансу планирует клиент.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [platform, push_token, permission]
+              properties:
+                platform:
+                  type: string
+                  enum: [android, ios]
+                  example: android
+                push_token: {type: string, minLength: 1, writeOnly: true, example: demo_fcm_token_not_valid}
+                permission:
+                  type: string
+                  enum: [granted, denied]
+                  example: granted
+              additionalProperties: false
+      responses:
+        '200':
+          description: Успешно.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/PushDevice'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '422': {$ref: '#/components/responses/ValidationError'}
+        default: {$ref: '#/components/responses/OtherError'}
+    delete:
+      summary: Отключить push на текущем устройстве
+      description: Удаляет push-регистрацию текущей сессии. Повтор также возвращает 204.
+      responses:
+        '204':
+          description: Успешно, без тела ответа.
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        default: {$ref: '#/components/responses/OtherError'}
+  /files:
+    post:
+      summary: Загрузить аватар или фото чека
+      description: Аватар — свой; receipt требует group_id и членство в активной группе. Пока файл не связан с профилем или
+        тратой, доступен только автору. Допустимы JPEG/PNG до 10 МБ; сервер проверяет содержимое, а не только расширение.
+      parameters:
+      - {$ref: '#/components/parameters/IdempotencyKey'}
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              properties:
+                kind:
+                  type: string
+                  enum: [avatar, receipt]
+                  example: avatar
+                group_id: {type: string, format: uuid, example: aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa}
+                file: {type: string, format: binary}
+              additionalProperties: false
+              required: [kind, file]
+      responses:
+        '201':
+          description: Успешно.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/File'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '422': {$ref: '#/components/responses/ValidationError'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        default: {$ref: '#/components/responses/OtherError'}
+  /files/{fileId}:
+    get:
+      summary: Прочитать защищённое изображение
+      description: Для аватара — владелец или участник общей группы; для чека — участник группы траты. Проверка доступа при
+        каждом чтении, не публичная постоянная ссылка.
+      parameters:
+      - {$ref: '#/components/parameters/fileId'}
+      responses:
+        '200':
+          description: Успешно.
+          content:
+            image/jpeg:
+              schema: {type: string, format: binary}
+            image/png:
+              schema: {type: string, format: binary}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        default: {$ref: '#/components/responses/OtherError'}
+    delete:
+      summary: Удалить несвязанный файл
+      description: Только загрузивший пользователь. Связанный файл сначала нужно убрать из своей траты или профиля; иначе
+        409. Отвязанные файлы остаются доступны только автору, пока не удалены.
+      parameters:
+      - {$ref: '#/components/parameters/fileId'}
+      - {$ref: '#/components/parameters/IdempotencyKey'}
+      responses:
+        '204':
+          description: Успешно, без тела ответа.
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        default: {$ref: '#/components/responses/OtherError'}
+  /me/subscription:
+    get:
+      summary: Получить подтверждённый статус подписки
+      description: Сервер проверяет срок и актуальный статус у настроенного провайдера. Клиент показывает рекламу только при
+        ads_disabled=false и только на разрешённых экранах. При недоступности проверки — 503, не фиктивное успешное продление.
+      responses:
+        '200':
+          description: Успешно.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Subscription'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        default: {$ref: '#/components/responses/OtherError'}
+  /me/subscription/verify:
+    post:
+      summary: Проверить покупку или восстановить подписку
+      description: После покупки или «Восстановить покупки» клиент передаёт подтверждение магазина. Сервер проверяет его у
+        провайдера и привязку к аккаунту. Нельзя включить подписку простым ads_disabled=true. Цена и оформление — в SDK провайдера;
+        отмена продления — в его интерфейсе. Повтор покупки не списывает деньги через этот метод. Продление/отзыв обновляются
+        проверкой провайдера; его служебные callback не являются мобильным API.
+      parameters:
+      - {$ref: '#/components/parameters/IdempotencyKey'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                provider: {type: string, minLength: 1, example: store_provider}
+                product_id: {type: string, minLength: 1, example: no_ads_monthly}
+                purchase_token: {type: string, writeOnly: true, minLength: 1, example: demo_purchase_token}
+              additionalProperties: false
+              required: [provider, product_id, purchase_token]
+      responses:
+        '200':
+          description: Успешно.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Subscription'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '422': {$ref: '#/components/responses/ValidationError'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        default: {$ref: '#/components/responses/OtherError'}
+  /app-info:
+    get:
+      summary: Получить сведения о приложении и валюте
+      description: Публичные сведения о приложении, валюте и поддержке.
+      security: []
+      responses:
+        '200':
+          description: Успешно.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AppInfo'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        default: {$ref: '#/components/responses/OtherError'}
+  /help:
+    get:
+      summary: Получить справку
+      description: Публичная справка. Письмо в поддержку пользователь отправляет через почтовое приложение.
+      security: []
+      responses:
+        '200':
+          description: Успешно.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items: {$ref: '#/components/schemas/HelpArticle'}
+                additionalProperties: false
+                required: [items]
+        '400': {$ref: '#/components/responses/BadRequest'}
+        default: {$ref: '#/components/responses/OtherError'}
+components:
+  securitySchemes:
+    BearerAuth: {type: http, scheme: bearer, description: Access token из ответа входа.}
+  parameters:
+    groupId:
+      name: groupId
+      in: path
+      required: true
+      description: Группа, доступная текущему участнику.
+      schema: {type: string, format: uuid, example: aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa}
+    memberId:
+      name: memberId
+      in: path
+      required: true
+      description: Идентификатор участника внутри группы, не аккаунта.
+      schema: {type: string, format: uuid, example: 44444444-4444-4444-8444-444444444444}
+    expenseId:
+      name: expenseId
+      in: path
+      required: true
+      description: Трата указанной группы.
+      schema: {type: string, format: uuid, example: bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb}
+    repaymentId:
+      name: repaymentId
+      in: path
+      required: true
+      description: Возврат указанной группы.
+      schema: {type: string, format: uuid, example: cccccccc-cccc-4ccc-8ccc-cccccccccccc}
+    requestId:
+      name: requestId
+      in: path
+      required: true
+      description: Запрос привязки аккаунта.
+      schema: {type: string, format: uuid, example: dddddddd-dddd-4ddd-8ddd-dddddddddddd}
+    fileId:
+      name: fileId
+      in: path
+      required: true
+      description: Файл, доступный владельцу или участникам группы.
+      schema: {type: string, format: uuid, example: dddddddd-dddd-4ddd-8ddd-dddddddddddd}
+    invitationCode:
+      name: invitationCode
+      in: path
+      required: true
+      schema: {type: string, example: demo_invitation_code_not_valid_12345678}
+      description: Секретный код из приглашения. Не записывать в журналы.
+    Revision:
+      name: If-Match
+      in: header
+      required: true
+      description: ETag снимка группы, например "7". Сервер сравнивает только версию данных, не долг и не план. Несовпадение
+        — 412.
+      schema: {type: string, example: '"7"'}
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: true
+      description: UUID операции. При потере ответа повторять тот же путь, тело и If-Match с тем же ключом. Другое содержимое
+        с тем же ключом — 409. Успешный повтор возвращается до проверки устаревшего If-Match, но после проверки прав.
+      schema: {type: string, format: uuid, example: dddddddd-dddd-4ddd-8ddd-dddddddddddd}
+    Limit:
+      name: limit
+      in: query
+      schema: {type: integer, minimum: 1, maximum: 100, default: 20}
+      description: Размер страницы.
+    Cursor:
+      name: cursor
+      in: query
+      schema: {type: string}
+      description: next_cursor предыдущей страницы с теми же фильтрами; null означает конец.
+  responses:
+    BadRequest:
+      description: Неверный запрос, фильтр или заголовок.
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/ApiError'}
+    Unauthorized:
+      description: Нет действующей сессии или неверные данные входа.
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/ApiError'}
+    Forbidden:
+      description: Недостаточно прав; для удаления аккаунта также может требоваться недавний вход.
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/ApiError'}
+    NotFound:
+      description: Запись не найдена или недоступна.
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/ApiError'}
+    Conflict:
+      description: Конфликт данных, статуса записи, привязки или ключа операции.
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/ApiError'}
+    Gone:
+      description: Приглашение просрочено.
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/ApiError'}
+    RevisionConflict:
+      description: Данные группы изменились. Получите новый снимок и пересчитайте данные на клиенте.
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/ApiError'}
+    ValidationError:
+      description: Недопустимые значения или не сходятся суммы одной записи.
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/ApiError'}
+    RevisionRequired:
+      description: Не передан обязательный If-Match.
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/ApiError'}
+    OtherError:
+      description: 429 — слишком много запросов; 500/503 — временная ошибка сервера. При неизвестном результате записи повторять
+        безопасно.
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/ApiError'}
+  schemas:
+    User:
+      type: object
+      required: [id, name, phone, phone_verified, initials, created_at]
+      properties:
+        id: {type: string, format: uuid, example: 11111111-1111-4111-8111-111111111111}
+        name: {type: string, minLength: 1, example: Аня}
+        phone: {type: string, nullable: true, example: '+79001234567'}
+        phone_verified: {type: boolean, description: 'В первой версии false: SMS-проверки нет.', example: false}
+        initials: {type: string, example: А}
+        created_at: {type: string, format: date-time, example: '2026-11-28T10:00:00Z'}
+        avatar_file_id: {type: string, format: uuid, example: dddddddd-dddd-4ddd-8ddd-dddddddddddd, nullable: true}
+      additionalProperties: false
+    AuthResult:
+      type: object
+      required: [user, session_id, access_token, token_type, expires_in, refresh_token, refresh_expires_in]
+      properties:
+        user: {$ref: '#/components/schemas/User'}
+        session_id: {type: string, format: uuid, example: eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee}
+        access_token: {type: string, example: demo_access_token_do_not_use}
+        token_type:
+          type: string
+          enum: [Bearer]
+          example: Bearer
+        expires_in: {type: integer, minimum: 1, description: Срок access token в секундах., example: 900}
+        refresh_token: {type: string, example: demo_refresh_token_do_not_use}
+        refresh_expires_in: {type: integer, minimum: 1, description: Срок refresh token в секундах., example: 2592000}
+      additionalProperties: false
+    ApiError:
+      type: object
+      properties:
+        code: {type: string, example: REVISION_CONFLICT}
+        message: {type: string, example: Данные изменились. Загрузите группу заново.}
+        field: {type: string, example: amount_minor, nullable: true}
+        request_id: {type: string, format: uuid, example: dddddddd-dddd-4ddd-8ddd-dddddddddddd}
+      additionalProperties: false
+      required: [code, message, field, request_id]
+    Settings:
+      type: object
+      properties:
+        notifications_enabled: {type: boolean, example: true}
+        receive_reminders: {type: boolean, example: true}
+        currency:
+          type: string
+          enum: [RUB]
+          example: RUB
+        version: {type: integer, example: 1, minimum: 1}
+      additionalProperties: false
+      required: [notifications_enabled, receive_reminders, currency, version]
+    PushDevice:
+      type: object
+      required: [session_id, platform, permission, updated_at]
+      properties:
+        session_id: {type: string, format: uuid, example: eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee}
+        platform:
+          type: string
+          enum: [android, ios]
+          example: android
+        permission:
+          type: string
+          enum: [granted, denied]
+          example: granted
+        updated_at: {type: string, format: date-time, example: '2026-11-28T10:00:00Z'}
+      additionalProperties: false
+    AppInfo:
+      type: object
+      required: [name, api_version, currencies, support_email, developers]
+      properties:
+        name: {type: string, example: Мы скидываемся}
+        api_version: {type: string, example: 2.0.0}
+        currencies:
+          type: array
+          items:
+            type: string
+            enum: [RUB]
+            example: RUB
+        support_email: {type: string, format: email, example: support@example.com}
+        developers: {type: string, example: Команда учебного проекта}
+      additionalProperties: false
+    HelpArticle:
+      type: object
+      required: [id, title, text]
+      properties:
+        id: {type: string, example: repayments}
+        title: {type: string, example: Как закрыть долг}
+        text: {type: string, example: 'Переведите деньги через банк, добавьте возврат и дождитесь подтверждения получателя.'}
+      additionalProperties: false
+    Member:
+      type: object
+      properties:
+        id: {type: string, format: uuid, example: 33333333-3333-4333-8333-333333333333}
+        user_id:
+          type: string
+          format: uuid
+          example: 11111111-1111-4111-8111-111111111111
+          nullable: true
+          description: null — участник без аккаунта; участник группы и аккаунт имеют разные id.
+        name: {type: string, minLength: 1, example: Аня}
+        avatar_file_id: {type: string, format: uuid, example: dddddddd-dddd-4ddd-8ddd-dddddddddddd, nullable: true}
+        role:
+          type: string
+          enum: [owner, member]
+          example: owner
+        state:
+          type: string
+          enum: [active, left, removed, anonymized]
+          example: active
+          description: Неактивные участники сохраняются для финансовой истории.
+        joined_at: {type: string, format: date-time, example: '2026-11-30T10:00:00Z'}
+      additionalProperties: false
+      required: [id, user_id, name, avatar_file_id, role, state, joined_at]
+    Group:
+      type: object
+      properties:
+        id: {type: string, format: uuid, example: aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa}
+        name: {type: string, minLength: 1, example: Отпуск в Сочи}
+        currency:
+          type: string
+          enum: [RUB]
+          example: RUB
+        owner_member_id: {type: string, format: uuid, example: 33333333-3333-4333-8333-333333333333}
+        archived: {type: boolean, example: false}
+        revision: {type: integer, example: 7, minimum: 1}
+        created_at: {type: string, format: date-time, example: '2026-11-30T10:00:00Z'}
+      additionalProperties: false
+      required: [id, name, currency, owner_member_id, archived, revision, created_at]
+      example:
+        id: aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa
+        name: Отпуск в Сочи
+        currency: RUB
+        owner_member_id: 33333333-3333-4333-8333-333333333333
+        archived: false
+        revision: 7
+        created_at: '2026-11-30T10:00:00Z'
+    Contribution:
+      type: object
+      properties:
+        member_id: {type: string, format: uuid, example: 33333333-3333-4333-8333-333333333333}
+        amount_minor: {type: integer, example: 70000, minimum: 1, maximum: 9007199254740991}
+      additionalProperties: false
+      required: [member_id, amount_minor]
+    Share:
+      type: object
+      properties:
+        member_id: {type: string, format: uuid, example: 44444444-4444-4444-8444-444444444444}
+        amount_minor:
+          type: integer
+          example: 60000
+          minimum: 0
+          maximum: 9007199254740991
+          description: Готовая доля в копейках, рассчитанная клиентом.
+        weight: {type: string, pattern: '^[0-9]+(\.[0-9]+)?$', example: '2', description: Положительный десятичный вес; обязателен
+            только при split_mode=weights.}
+      additionalProperties: false
+      required: [member_id, amount_minor]
+    ExpenseData:
+      type: object
+      properties:
+        title: {type: string, minLength: 1, example: Обед}
+        amount_minor: {type: integer, example: 100000, minimum: 1, maximum: 9007199254740991}
+        currency:
+          type: string
+          enum: [RUB]
+          example: RUB
+          default: RUB
+        contributions:
+          type: array
+          items: {$ref: '#/components/schemas/Contribution'}
+          minItems: 1
+          description: Кто сколько фактически внёс за покупку.
+        split_mode:
+          type: string
+          enum: [equal, amounts, weights]
+          example: equal
+        shares:
+          type: array
+          items: {$ref: '#/components/schemas/Share'}
+          minItems: 1
+          description: На кого и сколько приходится. Передаются клиентом уже в копейках.
+        category: {type: string, example: Еда, nullable: true}
+        receipt_file_ids:
+          type: array
+          items: {type: string, format: uuid, example: dddddddd-dddd-4ddd-8ddd-dddddddddddd}
+          default: []
+      additionalProperties: false
+      required: [title, amount_minor, contributions, split_mode, shares]
+      example:
+        title: Обед
+        amount_minor: 100000
+        currency: RUB
+        contributions:
+        - member_id: 33333333-3333-4333-8333-333333333333
+          amount_minor: 70000
+        - member_id: 44444444-4444-4444-8444-444444444444
+          amount_minor: 30000
+        split_mode: amounts
+        shares:
+        - member_id: 33333333-3333-4333-8333-333333333333
+          amount_minor: 40000
+        - member_id: 44444444-4444-4444-8444-444444444444
+          amount_minor: 60000
+        category: Еда
+        receipt_file_ids: []
+    Expense:
+      type: object
+      properties:
+        id: {type: string, format: uuid, example: bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb}
+        group_id: {type: string, format: uuid, example: aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa}
+        created_by: {type: string, format: uuid, example: 11111111-1111-4111-8111-111111111111}
+        created_at: {type: string, format: date-time, example: '2026-11-30T10:00:00Z'}
+        updated_at: {type: string, format: date-time, example: '2026-11-30T10:00:00Z'}
+        deleted_at: {type: string, format: date-time, example: null, nullable: true}
+        data: {$ref: '#/components/schemas/ExpenseData'}
+      additionalProperties: false
+      required: [id, group_id, created_by, created_at, updated_at, deleted_at, data]
+      example:
+        id: bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb
+        group_id: aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa
+        created_by: 11111111-1111-4111-8111-111111111111
+        created_at: '2026-11-30T10:00:00Z'
+        updated_at: '2026-11-30T10:00:00Z'
+        deleted_at: null
+        data:
+          title: Обед
+          amount_minor: 100000
+          currency: RUB
+          contributions:
+          - member_id: 33333333-3333-4333-8333-333333333333
+            amount_minor: 70000
+          - member_id: 44444444-4444-4444-8444-444444444444
+            amount_minor: 30000
+          split_mode: amounts
+          shares:
+          - member_id: 33333333-3333-4333-8333-333333333333
+            amount_minor: 40000
+          - member_id: 44444444-4444-4444-8444-444444444444
+            amount_minor: 60000
+          category: Еда
+          receipt_file_ids: []
+    Repayment:
+      type: object
+      properties:
+        id: {type: string, format: uuid, example: cccccccc-cccc-4ccc-8ccc-cccccccccccc}
+        group_id: {type: string, format: uuid, example: aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa}
+        sender_member_id: {type: string, format: uuid, example: 44444444-4444-4444-8444-444444444444}
+        recipient_member_id: {type: string, format: uuid, example: 33333333-3333-4333-8333-333333333333}
+        amount_minor: {type: integer, example: 20000, minimum: 1, maximum: 9007199254740991}
+        status:
+          type: string
+          enum: [pending, confirmed, rejected]
+          example: pending
+        created_by: {type: string, format: uuid, example: 22222222-2222-4222-8222-222222222222}
+        decided_by: {type: string, format: uuid, example: null, nullable: true}
+        created_at: {type: string, format: date-time, example: '2026-11-30T10:00:00Z'}
+        decided_at: {type: string, format: date-time, example: null, nullable: true}
+      additionalProperties: false
+      required: [id, group_id, sender_member_id, recipient_member_id, amount_minor, status, created_by, decided_by, created_at,
+        decided_at]
+      example:
+        id: cccccccc-cccc-4ccc-8ccc-cccccccccccc
+        group_id: aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa
+        sender_member_id: 44444444-4444-4444-8444-444444444444
+        recipient_member_id: 33333333-3333-4333-8333-333333333333
+        amount_minor: 20000
+        status: pending
+        created_by: 22222222-2222-4222-8222-222222222222
+        decided_by: null
+        created_at: '2026-11-30T10:00:00Z'
+        decided_at: null
+    ReminderRule:
+      type: object
+      properties:
+        member_id: {type: string, format: uuid, example: 33333333-3333-4333-8333-333333333333}
+        enabled: {type: boolean, example: true}
+        frequency_days:
+          type: integer
+          example: 3
+          enum: [1, 3, 7]
+      additionalProperties: false
+      required: [member_id, enabled, frequency_days]
+    GroupSnapshot:
+      type: object
+      properties:
+        group: {$ref: '#/components/schemas/Group'}
+        calculation_version:
+          type: integer
+          example: 1
+          enum: [1]
+          description: Версия правил клиента UC10; сервер расчёты не выполняет.
+        members:
+          type: array
+          items: {$ref: '#/components/schemas/Member'}
+          description: Все участники, включая вышедших и обезличенных, чьи записи нужны для расчёта.
+        expenses:
+          type: array
+          items: {$ref: '#/components/schemas/Expense'}
+          description: Все действующие траты без пагинации; удалённые доступны только в истории.
+        repayments:
+          type: array
+          items: {$ref: '#/components/schemas/Repayment'}
+          description: Все возвраты, включая pending и rejected; фильтрует и учитывает клиент.
+        reminder_rules:
+          type: array
+          items: {$ref: '#/components/schemas/ReminderRule'}
+        owner_transfer: {$ref: '#/components/schemas/OwnerTransfer'}
+      additionalProperties: false
+      required: [group, calculation_version, members, expenses, repayments, reminder_rules]
+      example:
+        group:
+          id: aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa
+          name: Отпуск в Сочи
+          currency: RUB
+          owner_member_id: 33333333-3333-4333-8333-333333333333
+          archived: false
+          revision: 7
+          created_at: '2026-11-30T10:00:00Z'
+        calculation_version: 1
+        members:
+        - id: 33333333-3333-4333-8333-333333333333
+          user_id: 11111111-1111-4111-8111-111111111111
+          name: Аня
+          avatar_file_id: null
+          role: owner
+          state: active
+          joined_at: '2026-11-30T10:00:00Z'
+        - id: 44444444-4444-4444-8444-444444444444
+          user_id: 22222222-2222-4222-8222-222222222222
+          name: Боря
+          avatar_file_id: null
+          role: member
+          state: active
+          joined_at: '2026-11-30T10:00:00Z'
+        - id: 55555555-5555-4555-8555-555555555555
+          user_id: null
+          name: Вера
+          avatar_file_id: null
+          role: member
+          state: active
+          joined_at: '2026-11-30T10:00:00Z'
+        expenses:
+        - id: bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb
+          group_id: aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa
+          created_by: 11111111-1111-4111-8111-111111111111
+          created_at: '2026-11-30T10:00:00Z'
+          updated_at: '2026-11-30T10:00:00Z'
+          deleted_at: null
+          data:
+            title: Обед
+            amount_minor: 100000
+            currency: RUB
+            contributions:
+            - member_id: 33333333-3333-4333-8333-333333333333
+              amount_minor: 70000
+            - member_id: 44444444-4444-4444-8444-444444444444
+              amount_minor: 30000
+            split_mode: amounts
+            shares:
+            - member_id: 33333333-3333-4333-8333-333333333333
+              amount_minor: 40000
+            - member_id: 44444444-4444-4444-8444-444444444444
+              amount_minor: 60000
+            category: Еда
+            receipt_file_ids: []
+        repayments:
+        - id: cccccccc-cccc-4ccc-8ccc-cccccccccccc
+          group_id: aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa
+          sender_member_id: 44444444-4444-4444-8444-444444444444
+          recipient_member_id: 33333333-3333-4333-8333-333333333333
+          amount_minor: 20000
+          status: pending
+          created_by: 22222222-2222-4222-8222-222222222222
+          decided_by: null
+          created_at: '2026-11-30T10:00:00Z'
+          decided_at: null
+        reminder_rules:
+        - member_id: 33333333-3333-4333-8333-333333333333
+          enabled: true
+          frequency_days: 3
+    Invitation:
+      type: object
+      properties:
+        code: {type: string, example: demo_invitation_code_not_valid_12345678}
+        url: {type: string, format: uri, example: 'https://app.example.com/join/demo_invitation_code_not_valid_12345678'}
+        expires_at: {type: string, format: date-time, example: '2026-12-07T10:00:00Z'}
+      additionalProperties: false
+      required: [code, url, expires_at]
+    InvitationPreview:
+      type: object
+      properties:
+        group_id: {type: string, format: uuid, example: aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa}
+        group_name: {type: string, example: Отпуск в Сочи}
+        kind:
+          type: string
+          enum: [join, link]
+          example: join
+        member_name: {type: string, example: Боря, nullable: true}
+        expires_at: {type: string, format: date-time, example: '2026-12-07T10:00:00Z'}
+      additionalProperties: false
+      required: [group_id, group_name, kind, member_name, expires_at]
+      example:
+        group_id: aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa
+        group_name: Отпуск в Сочи
+        kind: join
+        member_name: null
+        expires_at: '2026-12-07T10:00:00Z'
+    InvitationResult:
+      type: object
+      properties:
+        group_id: {type: string, format: uuid, example: aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa}
+        status:
+          type: string
+          enum: [joined, pending_approval, linked]
+          example: joined
+        member_id: {type: string, format: uuid, example: 44444444-4444-4444-8444-444444444444, nullable: true}
+        link_request_id: {type: string, format: uuid, example: dddddddd-dddd-4ddd-8ddd-dddddddddddd, nullable: true}
+      additionalProperties: false
+      required: [group_id, status, member_id, link_request_id]
+      example:
+        group_id: aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa
+        status: joined
+        member_id: 44444444-4444-4444-8444-444444444444
+        link_request_id: null
+    LinkRequest:
+      type: object
+      properties:
+        id: {type: string, format: uuid, example: dddddddd-dddd-4ddd-8ddd-dddddddddddd}
+        member_id: {type: string, format: uuid, example: 44444444-4444-4444-8444-444444444444}
+        requested_by: {type: string, format: uuid, example: 22222222-2222-4222-8222-222222222222}
+        status:
+          type: string
+          enum: [pending, approved, rejected]
+          example: pending
+      additionalProperties: false
+      required: [id, member_id, requested_by, status]
+    OwnerTransfer:
+      type: object
+      properties:
+        target_member_id: {type: string, format: uuid, example: 44444444-4444-4444-8444-444444444444}
+        status:
+          type: string
+          enum: [pending, accepted, rejected]
+          example: pending
+      additionalProperties: false
+      required: [target_member_id, status]
+    PaymentDetails:
+      type: object
+      properties:
+        sbp_phone: {type: string, example: '+79001234567', nullable: true}
+        sbp_bank_name: {type: string, example: Банк получателя, nullable: true}
+        card_number: {type: string, example: '2200000000004412', nullable: true, description: Полный номер для копирования.
+            Маску строит клиент; в обычный кеш не записывать.}
+        payment_url: {type: string, format: uri, example: 'https://payments.example.com/demo', nullable: true}
+        version: {type: integer, example: 1, minimum: 0}
+      additionalProperties: false
+      required: [sbp_phone, sbp_bank_name, card_number, payment_url, version]
+    HistoryEvent:
+      type: object
+      properties:
+        id: {type: string, format: uuid, example: dddddddd-dddd-4ddd-8ddd-dddddddddddd}
+        group_id: {type: string, format: uuid, example: aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa}
+        entity_id: {type: string, format: uuid, example: bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb}
+        entity_type:
+          type: string
+          enum: [expense, repayment, member]
+          example: expense
+        action:
+          type: string
+          enum: [created, updated, deleted, confirmed, rejected, linked]
+          example: created
+        actor_user_id: {type: string, format: uuid, example: 11111111-1111-4111-8111-111111111111, nullable: true}
+        created_at: {type: string, format: date-time, example: '2026-11-30T10:00:00Z'}
+        before:
+          oneOf:
+          - {$ref: '#/components/schemas/Expense'}
+          - {$ref: '#/components/schemas/Repayment'}
+          - {$ref: '#/components/schemas/Member'}
+        after:
+          oneOf:
+          - {$ref: '#/components/schemas/Expense'}
+          - {$ref: '#/components/schemas/Repayment'}
+          - {$ref: '#/components/schemas/Member'}
+          description: Полное состояние записи после действия, включая мягкое удаление. Снимок не меняется задним числом.
+      additionalProperties: false
+      required: [id, group_id, entity_id, entity_type, action, actor_user_id, created_at, after]
+      example:
+        id: dddddddd-dddd-4ddd-8ddd-dddddddddddd
+        group_id: aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa
+        entity_id: bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb
+        entity_type: expense
+        action: created
+        actor_user_id: 11111111-1111-4111-8111-111111111111
+        created_at: '2026-11-30T10:00:00Z'
+        after:
+          id: bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb
+          group_id: aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa
+          created_by: 11111111-1111-4111-8111-111111111111
+          created_at: '2026-11-30T10:00:00Z'
+          updated_at: '2026-11-30T10:00:00Z'
+          deleted_at: null
+          data:
+            title: Обед
+            amount_minor: 100000
+            currency: RUB
+            contributions:
+            - member_id: 33333333-3333-4333-8333-333333333333
+              amount_minor: 70000
+            - member_id: 44444444-4444-4444-8444-444444444444
+              amount_minor: 30000
+            split_mode: amounts
+            shares:
+            - member_id: 33333333-3333-4333-8333-333333333333
+              amount_minor: 40000
+            - member_id: 44444444-4444-4444-8444-444444444444
+              amount_minor: 60000
+            category: Еда
+            receipt_file_ids: []
+    File:
+      type: object
+      properties:
+        id: {type: string, format: uuid, example: dddddddd-dddd-4ddd-8ddd-dddddddddddd}
+        kind:
+          type: string
+          enum: [avatar, receipt]
+          example: avatar
+        content_type:
+          type: string
+          enum: [image/jpeg, image/png]
+          example: image/jpeg
+        size_bytes: {type: integer, example: 152000, minimum: 1}
+      additionalProperties: false
+      required: [id, kind, content_type, size_bytes]
+    Subscription:
+      type: object
+      properties:
+        status:
+          type: string
+          enum: [none, pending, active, expired, revoked]
+          example: none
+        ads_disabled: {type: boolean, example: true, description: 'Право отключения рекламы, проверенное сервером у платёжного
+            провайдера. Не связано с расчётами долгов.'}
+        expires_at: {type: string, format: date-time, example: '2026-12-30T10:00:00Z', nullable: true}
+        auto_renew: {type: boolean, example: true}
+        provider: {type: string, example: store_provider, nullable: true}
+      additionalProperties: false
+      required: [status, ads_disabled, expires_at, auto_renew, provider]
+      example:
+        status: active
+        ads_disabled: true
+        expires_at: '2026-12-30T10:00:00Z'
+        auto_renew: true
+        provider: store_provider
+    GroupPage:
+      type: object
+      properties:
+        items:
+          type: array
+          items: {$ref: '#/components/schemas/Group'}
+        next_cursor: {type: string, example: opaque_cursor, nullable: true}
+      additionalProperties: false
+      required: [items, next_cursor]
+    HistoryPage:
+      type: object
+      properties:
+        items:
+          type: array
+          items: {$ref: '#/components/schemas/HistoryEvent'}
+        next_cursor: {type: string, example: opaque_cursor, nullable: true}
+      additionalProperties: false
+      required: [items, next_cursor]
+    LinkRequestList:
+      type: object
+      properties:
+        items:
+          type: array
+          items: {$ref: '#/components/schemas/LinkRequest'}
+      additionalProperties: false
+      required: [items]

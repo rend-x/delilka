@@ -1,0 +1,40 @@
+services:
+  db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: delilka
+      POSTGRES_USER: delilka
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-local-development}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "delilka", "-d", "delilka"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+  api:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      PGHOST: db
+      PGUSER: delilka
+      PGDATABASE: delilka
+      PGPASSWORD: ${POSTGRES_PASSWORD:-local-development}
+      SECRET_FILE: /state/server.key
+      INVITE_BASE_URL: ${INVITE_BASE_URL:-http://127.0.0.1:8000/api/v1/invitations}
+    volumes:
+      - keys:/state
+    ports:
+      - "127.0.0.1:8000:8000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health')"]
+      interval: 5s
+      timeout: 3s
+      retries: 15
+volumes:
+  pgdata:
+  keys:

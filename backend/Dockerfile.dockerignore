@@ -1,0 +1,12 @@
+*
+!backend/
+backend/*
+!backend/app/
+!backend/tests/
+!backend/requirements*.txt
+!api/
+api/*
+!api/mvp/
+api/mvp/*
+!api/mvp/openapi.json
+**/__pycache__/

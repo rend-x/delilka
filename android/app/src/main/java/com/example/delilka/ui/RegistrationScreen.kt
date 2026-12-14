@@ -34,6 +34,8 @@ import com.example.delilka.component.SimpleBlueButton
 
 @Composable
 fun RegistrationScreen(
+    authError: String? = null,
+    isLoading: Boolean = false,
     onRegisterClick: (name: String, phone: String, password: String) -> Unit = { _, _, _ -> },
     onLoginNavigateClick: () -> Unit = {}
 ) {
@@ -48,8 +50,14 @@ fun RegistrationScreen(
         onPhoneChange = { phone = it },
         password = password,
         onPasswordChange = { password = it },
-        onRegisterClick = { onRegisterClick(name.trim(), phone.trim(), password) },
-        onLoginNavigateClick = onLoginNavigateClick
+        authError = authError,
+        isLoading = isLoading,
+        onRegisterClick = {
+            if (!isLoading) onRegisterClick(name.trim(), phone.trim(), password)
+        },
+        onLoginNavigateClick = {
+            if (!isLoading) onLoginNavigateClick()
+        }
     )
 }
 
@@ -61,6 +69,8 @@ private fun RegistrationContent(
     onPhoneChange: (String) -> Unit,
     password: String,
     onPasswordChange: (String) -> Unit,
+    authError: String?,
+    isLoading: Boolean,
     onRegisterClick: () -> Unit,
     onLoginNavigateClick: () -> Unit
 ) {
@@ -109,10 +119,20 @@ private fun RegistrationContent(
             isPassword = true
         )
 
+        if (authError != null) {
+            Spacer(modifier = Modifier.height(12.dp))
+            Text(
+                text = authError,
+                color = Color(0xFFEF4444),
+                fontSize = 13.sp,
+                modifier = Modifier.fillMaxWidth()
+            )
+        }
+
         Spacer(modifier = Modifier.height(24.dp))
 
         SimpleBlueButton(
-            text = "Зарегистрироваться",
+            text = if (isLoading) "Создаём аккаунт..." else "Зарегистрироваться",
             onClick = onRegisterClick
         )
 

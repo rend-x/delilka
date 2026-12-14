@@ -32,9 +32,9 @@ class CreateGroupViewModel(
         router.exit()
     }
 
-    fun onCreateGroupClick() {
+    fun onCreateGroupClick(onCreated: () -> Unit = {}) {
         val current = _uiState.value
-        if (!current.canSubmit) return
+        if (!current.canSubmit || current.isCreating) return
 
         viewModelScope.launch {
             _uiState.update { it.copy(isCreating = true, errorMessage = null) }
@@ -43,6 +43,15 @@ class CreateGroupViewModel(
                     name = current.name,
                     avatarUri = current.avatarUri
                 )
+                _uiState.update {
+                    it.copy(
+                        name = "",
+                        avatarUri = null,
+                        errorMessage = null,
+                        isCreating = false
+                    )
+                }
+                onCreated()
                 router.exit()
             } catch (e: Exception) {
                 _uiState.update {

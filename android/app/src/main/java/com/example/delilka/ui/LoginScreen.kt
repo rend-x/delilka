@@ -35,6 +35,7 @@ import com.example.delilka.component.SimpleBlueButton
 @Composable
 fun LoginScreen(
     authError: String? = null,
+    isLoading: Boolean = false,
     onLoginClick: (phone: String, password: String) -> Unit = { _, _ -> },
     onRegisterNavigateClick: () -> Unit = {}
 ) {
@@ -47,8 +48,13 @@ fun LoginScreen(
         password = password,
         onPasswordChange = { password = it },
         authError = authError,
-        onLoginClick = { onLoginClick(phone.trim(), password) },
-        onRegisterNavigateClick = onRegisterNavigateClick
+        isLoading = isLoading,
+        onLoginClick = {
+            if (!isLoading) onLoginClick(phone.trim(), password)
+        },
+        onRegisterNavigateClick = {
+            if (!isLoading) onRegisterNavigateClick()
+        }
     )
 }
 
@@ -59,6 +65,7 @@ private fun LoginContent(
     password: String,
     onPasswordChange: (String) -> Unit,
     authError: String?,
+    isLoading: Boolean,
     onLoginClick: () -> Unit,
     onRegisterNavigateClick: () -> Unit
 ) {
@@ -110,7 +117,7 @@ private fun LoginContent(
         Spacer(modifier = Modifier.height(24.dp))
 
         SimpleBlueButton(
-            text = "Войти",
+            text = if (isLoading) "Входим..." else "Войти",
             onClick = onLoginClick
         )
 

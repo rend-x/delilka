@@ -32,7 +32,7 @@ import com.example.delilka.component.MainTab
 @Composable
 fun GroupsScreen(
     groups: List<GroupItemUi>,
-    selectedTab: MainTab = MainTab.GROUPS,
+    selectedTab: MainTab = MainTab.Groups,
     onTabSelected: (MainTab) -> Unit = {},
     onGroupClick: (String) -> Unit = {},
     onCreateGroupClick: () -> Unit = {}

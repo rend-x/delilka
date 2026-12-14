@@ -27,7 +27,7 @@ import com.example.delilka.ui.groups.GroupsUiState
 @Composable
 fun GroupsScreen(
     state: GroupsUiState,
-    selectedTab: MainTab = MainTab.GROUPS,
+    selectedTab: MainTab = MainTab.Groups,
     onTabSelected: (MainTab) -> Unit = {},
     onGroupClick: (String) -> Unit = {},
     onCreateGroupClick: () -> Unit = {}

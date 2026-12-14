@@ -1,9 +1,5 @@
 package com.example.delilka.ui.groups
 
-import android.content.ClipData
-import android.content.ClipboardManager
-import android.content.Context
-import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -32,7 +28,6 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
-import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material3.Button
@@ -49,13 +44,13 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.delilka.component.UriAvatarImage
 
 private val ScreenBg = Color(0xFFF6F7FC)
 private val CardBg = Color.White
@@ -74,8 +69,6 @@ fun CreateGroupScreen(
     onCreateClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val context = LocalContext.current
-
     val photoPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
     ) { uri ->
@@ -253,66 +246,6 @@ fun CreateGroupScreen(
                 }
             }
 
-            // Блок 3: Ссылка на приглашение
-            SectionCard {
-                Text(
-                    text = "Ссылка на приглашение",
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = TextPrimary
-                )
-                Spacer(modifier = Modifier.height(12.dp))
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(FieldBg)
-                            .padding(horizontal = 16.dp, vertical = 14.dp)
-                    ) {
-                        Text(
-                            text = state.inviteLink,
-                            fontSize = 14.sp,
-                            color = TextSecondary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-
-                    Spacer(modifier = Modifier.width(10.dp))
-
-                    Box(
-                        modifier = Modifier
-                            .size(48.dp)
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(SoftPurpleBg)
-                            .clickable {
-                                copyToClipboard(context, state.inviteLink)
-                            },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.ContentCopy,
-                            contentDescription = "Скопировать ссылку",
-                            tint = PrimaryPurple,
-                            modifier = Modifier.size(20.dp)
-                        )
-                    }
-                }
-
-                Spacer(modifier = Modifier.height(10.dp))
-
-                Text(
-                    text = "По этой ссылке можно вступить в группу",
-                    fontSize = 13.sp,
-                    color = TextSecondary
-                )
-            }
-
             if (state.errorMessage != null) {
                 Text(
                     text = state.errorMessage,
@@ -384,12 +317,6 @@ private fun SectionCard(
     }
 }
 
-private fun copyToClipboard(context: Context, link: String) {
-    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-    clipboard.setPrimaryClip(ClipData.newPlainText("Ссылка на приглашение", link))
-    Toast.makeText(context, "Ссылка скопирована", Toast.LENGTH_SHORT).show()
-}
-
 @Preview(
     showBackground = true,
     showSystemUi = true,
@@ -422,13 +349,10 @@ private fun GroupAvatarPreview(
             contentAlignment = Alignment.Center
         ) {
             if (avatarUri != null) {
-                // Задаток под Coil: когда подключишь io.coil-kt:coil-compose,
-                // замени этот блок на AsyncImage(model = avatarUri, contentDescription = null, contentScale = ContentScale.Crop)
-                Text(
-                    text = "✓",
-                    fontSize = 28.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = PrimaryPurple
+                UriAvatarImage(
+                    avatarUri = avatarUri,
+                    contentDescription = "Аватарка группы",
+                    modifier = Modifier.fillMaxSize()
                 )
             } else {
                 Icon(

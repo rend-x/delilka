@@ -25,12 +25,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
-enum class MainTab(val title: String) {
-    GROUPS("Группы"),
-    HISTORY("История"),
-    PROFILE("Профиль")
-}
-
 @Composable
 fun AppBottomBar(
     selectedTab: MainTab,
@@ -71,7 +65,7 @@ fun AppBottomBar(
                         )
                         Spacer(modifier = Modifier.height(6.dp))
                         Text(
-                            text = tab.title,
+                            text = tab.label,
                             fontSize = 12.sp,
                             fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
                             color = if (isSelected) activeColor else inactiveTextColor

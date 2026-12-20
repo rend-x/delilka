@@ -52,12 +52,14 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.delilka.component.AppBottomBar
 import com.example.delilka.component.MainTab
 import com.example.delilka.component.UriAvatarImage
 import com.example.delilka.domain.GroupDetails
+import com.example.delilka.domain.GroupMemberUi
 import com.example.delilka.domain.MemberBalanceUi
 import kotlin.math.abs
 
@@ -523,4 +525,53 @@ private fun formatRublesWhole(minor: Long): String {
     val rubles = minor / 100
     val kopeks = minor % 100
     return if (kopeks == 0L) "$rubles ₽" else "$rubles,${kopeks.toString().padStart(2, '0')} ₽"
+}
+
+@Preview(showBackground = true)
+@Composable
+fun GroupDetailsScreenPreview() {
+    val memberMe = GroupMemberUi(
+        id = "m-1",
+        name = "Вы",
+        initials = "В",
+        badgeColor = Color(0xFFCFF5E7),
+        isCurrentUser = true
+    )
+    val memberAlex = GroupMemberUi(
+        id = "m-2",
+        name = "Саша",
+        initials = "С",
+        badgeColor = Color(0xFFE0DEFF)
+    )
+    val memberMasha = GroupMemberUi(
+        id = "m-3",
+        name = "Маша",
+        initials = "М",
+        badgeColor = Color(0xFFFCE2C4)
+    )
+
+    val sampleDetails = GroupDetails(
+        id = "g-1",
+        name = "Поездка в горы",
+        subtitle = "3 участника",
+        inviteLink = "https://app.example.com/join/demo-invite",
+        avatarUri = null,
+        members = listOf(memberMe, memberAlex, memberMasha),
+        youOweMinor = 7500L,
+        owedToYouMinor = 15000L,
+        balances = listOf(
+            MemberBalanceUi(member = memberAlex, balanceMinor = 15000L),
+            MemberBalanceUi(member = memberMasha, balanceMinor = -7500L)
+        )
+    )
+
+    GroupDetailsScreen(
+        details = sampleDetails,
+        onBackClick = {},
+        onAddExpenseClick = {},
+        onAddMemberClick = {},
+        onRemoveMemberClick = {},
+        onRegenerateLinkClick = {},
+        onGroupsTabClick = {}
+    )
 }

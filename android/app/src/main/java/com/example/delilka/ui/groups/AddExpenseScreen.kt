@@ -42,7 +42,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -53,12 +52,7 @@ import androidx.compose.ui.unit.sp
 import com.example.delilka.component.AppBottomBar
 import com.example.delilka.component.MainTab
 import com.example.delilka.domain.GroupMemberUi
-
-private val ScreenBg = Color(0xFFF6F7FC)
-private val PrimaryPurple = Color(0xFF5655F6)
-private val TextPrimary = Color(0xFF1A1C1E)
-private val TextSecondary = Color(0xFF8C92A4)
-private val BorderLight = Color(0xFFE5E7F0)
+import kotlin.math.round
 
 @Composable
 fun AddExpenseScreen(
@@ -82,11 +76,11 @@ fun AddExpenseScreen(
 
     Scaffold(
         modifier = modifier.fillMaxSize(),
-        containerColor = ScreenBg,
+        containerColor = DelilkaPalette.Background,
         topBar = {
             Surface(
                 modifier = Modifier.fillMaxWidth(),
-                color = Color.White,
+                color = DelilkaPalette.Surface,
                 shadowElevation = 1.dp
             ) {
                 Box(
@@ -103,7 +97,7 @@ fun AddExpenseScreen(
                         Icon(
                             imageVector = Icons.Default.Close,
                             contentDescription = "Закрыть",
-                            tint = TextSecondary,
+                            tint = DelilkaPalette.TextSecondary,
                             modifier = Modifier.size(24.dp)
                         )
                     }
@@ -112,7 +106,7 @@ fun AddExpenseScreen(
                         text = "Добавить трату",
                         fontSize = 20.sp,
                         fontWeight = FontWeight.Bold,
-                        color = TextPrimary,
+                        color = DelilkaPalette.TextPrimary,
                         textAlign = TextAlign.Center
                     )
                 }
@@ -135,7 +129,6 @@ fun AddExpenseScreen(
                 .padding(horizontal = 16.dp, vertical = 18.dp),
             verticalArrangement = Arrangement.spacedBy(18.dp)
         ) {
-            // НАЗВАНИЕ
             Column {
                 SectionLabel("НАЗВАНИЕ")
                 Spacer(modifier = Modifier.height(8.dp))
@@ -143,29 +136,28 @@ fun AddExpenseScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(16.dp))
-                        .background(Color.White)
-                        .border(1.dp, BorderLight, RoundedCornerShape(16.dp))
+                        .background(DelilkaPalette.Surface)
+                        .border(1.dp, DelilkaPalette.Border, RoundedCornerShape(16.dp))
                         .padding(horizontal = 16.dp, vertical = 16.dp)
                 ) {
                     if (title.isEmpty()) {
                         Text(
                             text = "Например: аренда жилья",
                             fontSize = 15.sp,
-                            color = TextSecondary
+                            color = DelilkaPalette.TextSecondary
                         )
                     }
                     BasicTextField(
                         value = title,
                         onValueChange = { title = it },
                         singleLine = true,
-                        textStyle = TextStyle(fontSize = 15.sp, color = TextPrimary),
-                        cursorBrush = SolidColor(PrimaryPurple),
+                        textStyle = TextStyle(fontSize = 15.sp, color = DelilkaPalette.TextPrimary),
+                        cursorBrush = SolidColor(DelilkaPalette.Primary),
                         modifier = Modifier.fillMaxWidth()
                     )
                 }
             }
 
-            // СУММА
             Column {
                 SectionLabel("СУММА")
                 Spacer(modifier = Modifier.height(8.dp))
@@ -173,8 +165,8 @@ fun AddExpenseScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(16.dp))
-                        .background(Color.White)
-                        .border(1.dp, BorderLight, RoundedCornerShape(16.dp))
+                        .background(DelilkaPalette.Surface)
+                        .border(1.dp, DelilkaPalette.Border, RoundedCornerShape(16.dp))
                         .padding(horizontal = 16.dp, vertical = 16.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -184,7 +176,7 @@ fun AddExpenseScreen(
                                 text = "0 ₽",
                                 fontSize = 24.sp,
                                 fontWeight = FontWeight.Bold,
-                                color = TextPrimary
+                                color = DelilkaPalette.TextPrimary
                             )
                         }
                         BasicTextField(
@@ -200,9 +192,9 @@ fun AddExpenseScreen(
                             textStyle = TextStyle(
                                 fontSize = 24.sp,
                                 fontWeight = FontWeight.Bold,
-                                color = TextPrimary
+                                color = DelilkaPalette.TextPrimary
                             ),
-                            cursorBrush = SolidColor(PrimaryPurple),
+                            cursorBrush = SolidColor(DelilkaPalette.Primary),
                             modifier = Modifier.fillMaxWidth()
                         )
                     }
@@ -212,13 +204,12 @@ fun AddExpenseScreen(
                             text = "₽",
                             fontSize = 24.sp,
                             fontWeight = FontWeight.Bold,
-                            color = TextPrimary
+                            color = DelilkaPalette.TextPrimary
                         )
                     }
                 }
             }
 
-            // КТО ПЛАТИЛ
             Column {
                 SectionLabel("КТО ПЛАТИЛ")
                 Spacer(modifier = Modifier.height(10.dp))
@@ -237,7 +228,7 @@ fun AddExpenseScreen(
                                 .background(member.badgeColor)
                                 .then(
                                     if (isSelected) {
-                                        Modifier.border(2.5.dp, PrimaryPurple, CircleShape)
+                                        Modifier.border(2.5.dp, DelilkaPalette.Primary, CircleShape)
                                     } else {
                                         Modifier
                                     }
@@ -249,16 +240,25 @@ fun AddExpenseScreen(
                                 text = member.initials,
                                 fontSize = 18.sp,
                                 fontWeight = FontWeight.Bold,
-                                color = TextPrimary
+                                color = avatarTextColorFor(member.badgeColor)
                             )
                         }
                     }
                 }
             }
 
-            // РАЗДЕЛИТЬ МЕЖДУ
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 SectionLabel("РАЗДЕЛИТЬ МЕЖДУ")
+                Text(
+                    text = if (selectedMemberIds.size == 1 && paidByMemberId in selectedMemberIds) {
+                        "Выбраны только вы — долг не создастся"
+                    } else {
+                        val perPerson = if (selectedMemberIds.isEmpty()) 0L else amountMinor / selectedMemberIds.size
+                        "Доля на человека: ${formatRublesWhole(perPerson)}"
+                    },
+                    fontSize = 12.sp,
+                    color = DelilkaPalette.TextSecondary
+                )
 
                 members.forEach { member ->
                     val checked = member.id in selectedMemberIds
@@ -268,11 +268,11 @@ fun AddExpenseScreen(
                             .shadow(
                                 elevation = 4.dp,
                                 shape = RoundedCornerShape(18.dp),
-                                ambientColor = Color(0xFF8B88FF).copy(alpha = 0.08f),
-                                spotColor = Color(0xFF8B88FF).copy(alpha = 0.08f)
+                                ambientColor = DelilkaPalette.Primary.copy(alpha = 0.08f),
+                                spotColor = DelilkaPalette.Primary.copy(alpha = 0.08f)
                             )
                             .clip(RoundedCornerShape(18.dp))
-                            .background(Color.White)
+                            .background(DelilkaPalette.Surface)
                             .clickable {
                                 selectedMemberIds = if (checked) {
                                     selectedMemberIds - member.id
@@ -283,20 +283,11 @@ fun AddExpenseScreen(
                             .padding(horizontal = 16.dp, vertical = 14.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .size(40.dp)
-                                .clip(CircleShape)
-                                .background(member.badgeColor),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                text = member.initials,
-                                fontSize = 15.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = TextPrimary
-                            )
-                        }
+                        MemberBadgeAvatar(
+                            initials = member.initials,
+                            badgeColor = member.badgeColor,
+                            size = 40.dp
+                        )
 
                         Spacer(modifier = Modifier.width(12.dp))
 
@@ -304,7 +295,7 @@ fun AddExpenseScreen(
                             text = member.name,
                             fontSize = 16.sp,
                             fontWeight = FontWeight.Medium,
-                            color = TextPrimary,
+                            color = DelilkaPalette.TextPrimary,
                             modifier = Modifier.weight(1f)
                         )
 
@@ -312,14 +303,14 @@ fun AddExpenseScreen(
                             modifier = Modifier
                                 .size(24.dp)
                                 .clip(CircleShape)
-                                .background(if (checked) PrimaryPurple else Color(0xFFE5E7F0)),
+                                .background(if (checked) DelilkaPalette.Primary else DelilkaPalette.Border),
                             contentAlignment = Alignment.Center
                         ) {
                             if (checked) {
                                 Icon(
                                     imageVector = Icons.Default.Check,
                                     contentDescription = "Выбран",
-                                    tint = Color.White,
+                                    tint = DelilkaPalette.Surface,
                                     modifier = Modifier.size(15.dp)
                                 )
                             }
@@ -345,10 +336,10 @@ fun AddExpenseScreen(
                     .height(54.dp),
                 shape = RoundedCornerShape(27.dp),
                 colors = ButtonDefaults.buttonColors(
-                    containerColor = PrimaryPurple,
-                    contentColor = Color.White,
-                    disabledContainerColor = PrimaryPurple.copy(alpha = 0.45f),
-                    disabledContentColor = Color.White.copy(alpha = 0.8f)
+                    containerColor = DelilkaPalette.Primary,
+                    contentColor = DelilkaPalette.Surface,
+                    disabledContainerColor = DelilkaPalette.Primary.copy(alpha = 0.45f),
+                    disabledContentColor = DelilkaPalette.Surface.copy(alpha = 0.8f)
                 ),
                 contentPadding = PaddingValues(horizontal = 24.dp)
             ) {
@@ -369,7 +360,7 @@ private fun SectionLabel(text: String) {
         fontSize = 12.sp,
         fontWeight = FontWeight.SemiBold,
         letterSpacing = 0.5.sp,
-        color = TextSecondary
+        color = DelilkaPalette.TextSecondary
     )
 }
 
@@ -377,5 +368,11 @@ private fun parseRublesToMinor(input: String): Long {
     val normalized = input.replace(',', '.').trim()
     val value = normalized.toDoubleOrNull() ?: return 0L
     if (value <= 0.0) return 0L
-    return kotlin.math.round(value * 100).toLong()
+    return round(value * 100).toLong()
+}
+
+private fun formatRublesWhole(minor: Long): String {
+    val rubles = minor / 100
+    val kopeks = minor % 100
+    return if (kopeks == 0L) "$rubles ₽" else "$rubles,${kopeks.toString().padStart(2, '0')} ₽"
 }

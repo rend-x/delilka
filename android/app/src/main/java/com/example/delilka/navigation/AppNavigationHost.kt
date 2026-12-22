@@ -1,5 +1,8 @@
 package com.example.delilka.navigation
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.padding
@@ -16,6 +19,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -25,11 +29,13 @@ import com.example.delilka.data.remote.BackendGroupsRepository
 import com.example.delilka.data.remote.DelilkaApiClient
 import com.example.delilka.data.remote.SessionStore
 import com.example.delilka.ui.LoginScreen
+import com.example.delilka.ui.ProfileScreen
 import com.example.delilka.ui.RegistrationScreen
 import com.example.delilka.ui.groups.AddExpenseScreen
 import com.example.delilka.ui.groups.CreateGroupScreen
 import com.example.delilka.ui.groups.CreateGroupViewModel
 import com.example.delilka.ui.groups.GroupDetailsScreen
+import com.example.delilka.ui.groups.GroupMemberProfileScreen
 import com.example.delilka.ui.groups.GroupsScreen
 import com.github.terrakok.cicerone.NavigatorHolder
 import com.github.terrakok.cicerone.Router
@@ -48,6 +54,7 @@ fun AppNavigationHost(
     sessionStore: SessionStore = koinInject(),
     backendGroupsRepository: BackendGroupsRepository = koinInject()
 ) {
+    val context = LocalContext.current
     val startScreen = if (isAuthenticated) AppScreen.Groups else AppScreen.Registration
     val navigator = remember(startScreen) {
         ComposeNavigator(
@@ -79,8 +86,23 @@ fun AppNavigationHost(
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
 
+    fun copyToClipboard(label: String, text: String, successMessage: String) {
+        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        clipboard.setPrimaryClip(ClipData.newPlainText(label, text))
+        scope.launch { snackbarHostState.showSnackbar(successMessage) }
+    }
+
     var authError by remember { mutableStateOf<String?>(null) }
     var isAuthLoading by remember { mutableStateOf(false) }
+
+    fun performLogout() {
+        scope.launch {
+            apiClient.logout()
+            sessionStore.clearSession(emitExpiredEvent = false)
+            authError = null
+            router.newRootScreen(AppScreen.Login)
+        }
+    }
 
     LaunchedEffect(sessionStore) {
         sessionStore.sessionExpiredEvents.collect {
@@ -174,6 +196,32 @@ fun AppNavigationHost(
                         },
                         onCreateGroupClick = {
                             router.navigateTo(AppScreen.CreateGroup)
+                        },
+                        onProfileTabClick = {
+                            router.navigateTo(AppScreen.Profile)
+                        },
+                        onHistoryTabClick = {
+                            scope.launch { snackbarHostState.showSnackbar("История появится позже") }
+                        }
+                    )
+                }
+
+                is AppScreen.Profile -> {
+                    val session = sessionStore.getSession()
+                    val userId = session?.userId.orEmpty()
+                    val displayName = session?.userName?.takeIf { it.isNotBlank() }
+                        ?: userId.ifBlank { "Пользователь" }
+                    ProfileScreen(
+                        name = displayName,
+                        phoneOrHandle = if (userId.isNotBlank()) "@${userId.take(8)}" else "",
+                        onLogoutClick = ::performLogout,
+                        onGroupsTabClick = {
+                            router.newRootScreen(AppScreen.Groups)
+                        },
+                        onHistoryTabClick = {
+                            scope.launch {
+                                snackbarHostState.showSnackbar("История появится позже")
+                            }
                         }
                     )
                 }
@@ -209,6 +257,9 @@ fun AppNavigationHost(
                             onAddExpenseClick = {
                                 router.navigateTo(AppScreen.AddExpense(screen.groupId))
                             },
+                            onMemberClick = { memberId ->
+                                router.navigateTo(AppScreen.MemberProfile(screen.groupId, memberId))
+                            },
                             onAddMemberClick = { memberName ->
                                 scope.launch {
                                     try {
@@ -228,12 +279,28 @@ fun AppNavigationHost(
                             },
                             onRegenerateLinkClick = {
                                 scope.launch {
-                                    groupsRepository.regenerateInviteLink(screen.groupId)
-                                    snackbarHostState.showSnackbar("Ссылка обновлена")
+                                    try {
+                                        backendGroupsRepository.regenerateInviteLink(screen.groupId)
+                                        snackbarHostState.showSnackbar("Ссылка обновлена")
+                                    } catch (e: ApiHttpException) {
+                                        val msg = when (e.statusCode) {
+                                            403 -> "Создавать ссылки может только владелец группы"
+                                            else -> e.body.ifBlank { "Ошибка (${e.statusCode})" }
+                                        }
+                                        snackbarHostState.showSnackbar(msg)
+                                    } catch (e: Exception) {
+                                        snackbarHostState.showSnackbar(e.message ?: "Не удалось обновить ссылку")
+                                    }
                                 }
                             },
                             onGroupsTabClick = {
                                 router.newRootScreen(AppScreen.Groups)
+                            },
+                            onHistoryTabClick = {
+                                scope.launch { snackbarHostState.showSnackbar("История появится позже") }
+                            },
+                            onProfileTabClick = {
+                                router.navigateTo(AppScreen.Profile)
                             },
                             onRemoveMemberClick = { memberId ->
                                 scope.launch {
@@ -256,6 +323,112 @@ fun AppNavigationHost(
                     }
                 }
 
+                is AppScreen.MemberProfile -> {
+                    val details by groupsRepository.observeGroupDetails(screen.groupId)
+                        .collectAsState(initial = null)
+                    val currentDetails = details
+                    val member = currentDetails?.members?.firstOrNull { it.id == screen.memberId }
+                    if (currentDetails != null && member != null) {
+                        val balanceItem = currentDetails.balances.firstOrNull { it.member.id == screen.memberId }
+                        val balanceMinor = balanceItem?.balanceMinor ?: 0L
+                        val currentUserId = sessionStore.getSession()?.userId
+                        val meMember = currentDetails.members.firstOrNull { it.isCurrentUser }
+                        val isOwner = meMember != null && meMember.id == currentDetails.members.firstOrNull()?.id
+
+                        GroupMemberProfileScreen(
+                            member = member,
+                            username = "@${member.id.take(8)}",
+                            balanceMinor = balanceMinor,
+                            paymentDetails = null,
+                            isCurrentUserOwner = isOwner && currentUserId != null,
+                            isMemberAddedByAdmin = false,
+                            onBackClick = { router.exit() },
+                            onRemoveMemberClick = { memberId ->
+                                scope.launch {
+                                    try {
+                                        backendGroupsRepository.removeMember(screen.groupId, memberId)
+                                        router.exit()
+                                        snackbarHostState.showSnackbar("Участник удалён")
+                                    } catch (e: ApiHttpException) {
+                                        snackbarHostState.showSnackbar(e.body.ifBlank { "Ошибка (${e.statusCode})" })
+                                    } catch (e: Exception) {
+                                        snackbarHostState.showSnackbar(e.message ?: "Не удалось удалить участника")
+                                    }
+                                }
+                            },
+                            onSbpTransferClick = {
+                                copyToClipboard(
+                                    label = "payment_details",
+                                    text = "Реквизиты не заданы (${member.name})",
+                                    successMessage = "Реквизиты скопированы"
+                                )
+                            },
+                            onMarkPaidClick = {
+                                scope.launch {
+                                    if (balanceMinor == 0L) {
+                                        snackbarHostState.showSnackbar("Долгов нет")
+                                        return@launch
+                                    }
+                                    try {
+                                        backendGroupsRepository.markMemberPaidZero(
+                                            groupId = screen.groupId,
+                                            memberId = member.id,
+                                            tryBackendDeleteExpenses = true
+                                        )
+                                        val msg = if (balanceMinor > 0L) {
+                                            "Оплата от ${member.name} подтверждена"
+                                        } else {
+                                            "Оплата для ${member.name} отмечена"
+                                        }
+                                        snackbarHostState.showSnackbar(msg)
+                                    } catch (e: Exception) {
+                                        snackbarHostState.showSnackbar(e.message ?: "Не удалось обновить статус оплаты")
+                                    }
+                                }
+                            },
+                            onConfirmOrCloseDebtByAdminClick = {
+                                scope.launch {
+                                    if (balanceMinor == 0L) {
+                                        snackbarHostState.showSnackbar("Нет долга для закрытия")
+                                        return@launch
+                                    }
+                                    try {
+                                        backendGroupsRepository.markMemberPaidZero(
+                                            groupId = screen.groupId,
+                                            memberId = member.id,
+                                            tryBackendDeleteExpenses = true
+                                        )
+                                        snackbarHostState.showSnackbar("Долг ${member.name} закрыт")
+                                    } catch (e: Exception) {
+                                        snackbarHostState.showSnackbar(e.message ?: "Не удалось закрыть долг")
+                                    }
+                                }
+                            },
+                            onRemindClick = {
+                                val groupName = backendGroupsRepository.groupNameOrDefault(screen.groupId)
+                                val rub = balanceMinor / 100.0
+                                copyToClipboard(
+                                    label = "balance_summary",
+                                    text = "Группа «$groupName»: ${member.name}, баланс ${"%.2f".format(rub)} ₽",
+                                    successMessage = "Расчёт скопирован в буфер"
+                                )
+                            },
+                            onEditDetailsClick = {
+                                router.navigateTo(AppScreen.Profile)
+                            },
+                            onGroupsTabClick = {
+                                router.newRootScreen(AppScreen.Groups)
+                            },
+                            onHistoryTabClick = {
+                                scope.launch { snackbarHostState.showSnackbar("История появится позже") }
+                            },
+                            onProfileTabClick = {
+                                router.navigateTo(AppScreen.Profile)
+                            }
+                        )
+                    }
+                }
+
                 is AppScreen.AddExpense -> {
                     val details by groupsRepository.observeGroupDetails(screen.groupId)
                         .collectAsState(initial = null)
@@ -268,7 +441,7 @@ fun AppNavigationHost(
                                 scope.launch {
                                     try {
                                         val effectiveSplitIds = splitIds.distinct().ifEmpty { listOf(paidById) }
-                                        groupsRepository.addExpense(
+                                        backendGroupsRepository.addExpense(
                                             groupId = screen.groupId,
                                             title = title,
                                             amountMinor = amountMinor,

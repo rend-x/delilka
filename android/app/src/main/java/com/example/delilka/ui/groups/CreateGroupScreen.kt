@@ -42,7 +42,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -51,14 +50,6 @@ import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.delilka.component.UriAvatarImage
-
-private val ScreenBg = Color(0xFFF6F7FC)
-private val CardBg = Color.White
-private val PrimaryPurple = Color(0xFF5655F6)
-private val SoftPurpleBg = Color(0xFFE7E6FF)
-private val FieldBg = Color(0xFFF4F5F9)
-private val TextPrimary = Color(0xFF1A1C1E)
-private val TextSecondary = Color(0xFF8C92A4)
 
 @Composable
 fun CreateGroupScreen(
@@ -86,12 +77,11 @@ fun CreateGroupScreen(
     Column(
         modifier = modifier
             .fillMaxSize()
-            .background(ScreenBg)
+            .background(DelilkaPalette.Background)
     ) {
-        // Верхняя панель: < Создать группу
         Surface(
             modifier = Modifier.fillMaxWidth(),
-            color = CardBg,
+            color = DelilkaPalette.Surface,
             shadowElevation = 1.dp
         ) {
             Row(
@@ -105,7 +95,7 @@ fun CreateGroupScreen(
                     Icon(
                         imageVector = Icons.AutoMirrored.Filled.KeyboardArrowLeft,
                         contentDescription = "Назад",
-                        tint = TextPrimary,
+                        tint = DelilkaPalette.TextPrimary,
                         modifier = Modifier.size(28.dp)
                     )
                 }
@@ -114,12 +104,11 @@ fun CreateGroupScreen(
                     text = "Создать группу",
                     fontSize = 20.sp,
                     fontWeight = FontWeight.Bold,
-                    color = TextPrimary
+                    color = DelilkaPalette.TextPrimary
                 )
             }
         }
 
-        // Контент формы
         Column(
             modifier = Modifier
                 .weight(1f)
@@ -127,13 +116,12 @@ fun CreateGroupScreen(
                 .padding(horizontal = 16.dp, vertical = 18.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
-            // Блок 1: Аватарка группы
             SectionCard {
                 Text(
                     text = "Аватарка группы",
                     fontSize = 15.sp,
                     fontWeight = FontWeight.SemiBold,
-                    color = TextPrimary
+                    color = DelilkaPalette.TextPrimary
                 )
                 Spacer(modifier = Modifier.height(14.dp))
 
@@ -156,7 +144,7 @@ fun CreateGroupScreen(
                                 .clip(RoundedCornerShape(23.dp))
                                 .clickable { openGallery() },
                             shape = RoundedCornerShape(23.dp),
-                            color = SoftPurpleBg
+                            color = DelilkaPalette.PrimaryLight
                         ) {
                             Row(
                                 modifier = Modifier.padding(horizontal = 14.dp),
@@ -166,7 +154,7 @@ fun CreateGroupScreen(
                                 Icon(
                                     imageVector = Icons.Outlined.Image,
                                     contentDescription = null,
-                                    tint = PrimaryPurple,
+                                    tint = DelilkaPalette.Primary,
                                     modifier = Modifier.size(18.dp)
                                 )
                                 Spacer(modifier = Modifier.width(8.dp))
@@ -178,7 +166,7 @@ fun CreateGroupScreen(
                                     },
                                     fontSize = 14.sp,
                                     fontWeight = FontWeight.SemiBold,
-                                    color = PrimaryPurple,
+                                    color = DelilkaPalette.Primary,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
@@ -191,19 +179,18 @@ fun CreateGroupScreen(
                             text = "Рекомендуемый размер:\n1:1, от 512×512 px",
                             fontSize = 12.sp,
                             lineHeight = 16.sp,
-                            color = TextSecondary
+                            color = DelilkaPalette.TextSecondary
                         )
                     }
                 }
             }
 
-            // Блок 2: Название группы
             SectionCard {
                 Text(
                     text = "Название группы",
                     fontSize = 15.sp,
                     fontWeight = FontWeight.SemiBold,
-                    color = TextPrimary
+                    color = DelilkaPalette.TextPrimary
                 )
                 Spacer(modifier = Modifier.height(12.dp))
 
@@ -211,7 +198,8 @@ fun CreateGroupScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(14.dp))
-                        .background(FieldBg)
+                        .background(DelilkaPalette.Background)
+                        .border(1.dp, DelilkaPalette.Border, RoundedCornerShape(14.dp))
                         .padding(horizontal = 16.dp, vertical = 14.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -220,7 +208,7 @@ fun CreateGroupScreen(
                             Text(
                                 text = "Например: Друзья",
                                 fontSize = 15.sp,
-                                color = TextSecondary
+                                color = DelilkaPalette.TextSecondary
                             )
                         }
                         BasicTextField(
@@ -229,9 +217,9 @@ fun CreateGroupScreen(
                             singleLine = true,
                             textStyle = TextStyle(
                                 fontSize = 15.sp,
-                                color = TextPrimary
+                                color = DelilkaPalette.TextPrimary
                             ),
-                            cursorBrush = SolidColor(PrimaryPurple),
+                            cursorBrush = SolidColor(DelilkaPalette.Primary),
                             modifier = Modifier.fillMaxWidth()
                         )
                     }
@@ -241,7 +229,7 @@ fun CreateGroupScreen(
                     Text(
                         text = "${state.name.length} / ${state.maxNameLength}",
                         fontSize = 13.sp,
-                        color = TextSecondary
+                        color = DelilkaPalette.TextSecondary
                     )
                 }
             }
@@ -250,12 +238,11 @@ fun CreateGroupScreen(
                 Text(
                     text = state.errorMessage,
                     fontSize = 13.sp,
-                    color = Color(0xFFEF4444)
+                    color = DelilkaPalette.DebtText
                 )
             }
         }
 
-        // Нижняя кнопка «Создать группу»
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -270,17 +257,17 @@ fun CreateGroupScreen(
                     .height(54.dp),
                 shape = RoundedCornerShape(27.dp),
                 colors = ButtonDefaults.buttonColors(
-                    containerColor = PrimaryPurple,
-                    contentColor = Color.White,
-                    disabledContainerColor = PrimaryPurple.copy(alpha = 0.45f),
-                    disabledContentColor = Color.White.copy(alpha = 0.8f)
+                    containerColor = DelilkaPalette.Primary,
+                    contentColor = DelilkaPalette.Surface,
+                    disabledContainerColor = DelilkaPalette.Primary.copy(alpha = 0.45f),
+                    disabledContentColor = DelilkaPalette.Surface.copy(alpha = 0.8f)
                 ),
                 contentPadding = PaddingValues(horizontal = 24.dp)
             ) {
                 if (state.isCreating) {
                     CircularProgressIndicator(
                         modifier = Modifier.size(22.dp),
-                        color = Color.White,
+                        color = DelilkaPalette.Surface,
                         strokeWidth = 2.dp
                     )
                 } else {
@@ -306,11 +293,11 @@ private fun SectionCard(
             .shadow(
                 elevation = 8.dp,
                 shape = RoundedCornerShape(20.dp),
-                ambientColor = Color(0xFF8B88FF).copy(alpha = 0.14f),
-                spotColor = Color(0xFF8B88FF).copy(alpha = 0.14f)
+                ambientColor = DelilkaPalette.Primary.copy(alpha = 0.14f),
+                spotColor = DelilkaPalette.Primary.copy(alpha = 0.14f)
             )
             .clip(RoundedCornerShape(20.dp))
-            .background(CardBg)
+            .background(DelilkaPalette.Surface)
             .padding(18.dp)
     ) {
         content()
@@ -344,7 +331,7 @@ private fun GroupAvatarPreview(
             modifier = Modifier
                 .fillMaxSize()
                 .clip(RoundedCornerShape(18.dp))
-                .background(SoftPurpleBg)
+                .background(DelilkaPalette.PrimaryLight)
                 .clickable(onClick = onSelectClick),
             contentAlignment = Alignment.Center
         ) {
@@ -358,7 +345,7 @@ private fun GroupAvatarPreview(
                 Icon(
                     imageVector = Icons.Outlined.Image,
                     contentDescription = "Аватарка группы",
-                    tint = Color(0xFFB3B0FF),
+                    tint = DelilkaPalette.Primary,
                     modifier = Modifier.size(44.dp)
                 )
             }
@@ -370,15 +357,15 @@ private fun GroupAvatarPreview(
                 .align(Alignment.BottomEnd)
                 .offset(x = 4.dp, y = 4.dp)
                 .clip(CircleShape)
-                .background(CardBg)
-                .border(1.dp, Color(0xFFE6E8F0), CircleShape)
+                .background(DelilkaPalette.Surface)
+                .border(1.dp, DelilkaPalette.Border, CircleShape)
                 .clickable(onClick = onSelectClick),
             contentAlignment = Alignment.Center
         ) {
             Icon(
                 imageVector = Icons.Outlined.Edit,
                 contentDescription = "Изменить аватарку",
-                tint = TextPrimary,
+                tint = DelilkaPalette.TextPrimary,
                 modifier = Modifier.size(15.dp)
             )
         }

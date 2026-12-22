@@ -21,9 +21,11 @@ class SessionStore(context: Context) {
             .apply()
     }
 
-    fun clearSession() {
+    fun clearSession(emitExpiredEvent: Boolean = true) {
         prefs.edit().clear().apply()
-        _sessionExpiredEvents.tryEmit(Unit)
+        if (emitExpiredEvent) {
+            _sessionExpiredEvents.tryEmit(Unit)
+        }
     }
 
     fun getSession(): AuthSessionDto? {

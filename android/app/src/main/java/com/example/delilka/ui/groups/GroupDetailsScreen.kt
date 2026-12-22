@@ -5,6 +5,7 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.widget.Toast
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -27,8 +28,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.outlined.ContentCopy
-import androidx.compose.material.icons.outlined.Delete
-import androidx.compose.material.icons.outlined.Link
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.FloatingActionButton
@@ -48,7 +47,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -63,14 +61,6 @@ import com.example.delilka.domain.GroupMemberUi
 import com.example.delilka.domain.MemberBalanceUi
 import kotlin.math.abs
 
-private val ScreenBg = Color(0xFFF6F7FC)
-private val PrimaryPurple = Color(0xFF5655F6)
-private val SoftPurpleBg = Color(0xFFE7E6FF)
-private val TextPrimary = Color(0xFF1A1C1E)
-private val TextSecondary = Color(0xFF8C92A4)
-private val RedDebt = Color(0xFFEF4444)
-private val GreenCredit = Color(0xFF00B37E)
-
 @Composable
 fun GroupDetailsScreen(
     details: GroupDetails,
@@ -80,20 +70,22 @@ fun GroupDetailsScreen(
     onRemoveMemberClick: (String) -> Unit,
     onRegenerateLinkClick: () -> Unit,
     onGroupsTabClick: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onMemberClick: (String) -> Unit = {},
+    onProfileTabClick: () -> Unit = {},
+    onHistoryTabClick: () -> Unit = {}
 ) {
     val context = LocalContext.current
     var showAddMemberDialog by remember { mutableStateOf(false) }
     var newMemberName by remember { mutableStateOf("") }
-    var memberToDelete by remember { mutableStateOf<MemberBalanceUi?>(null) }
 
     Scaffold(
         modifier = modifier.fillMaxSize(),
-        containerColor = ScreenBg,
+        containerColor = DelilkaPalette.Background,
         topBar = {
             Surface(
                 modifier = Modifier.fillMaxWidth(),
-                color = Color.White,
+                color = DelilkaPalette.Surface,
                 shadowElevation = 1.dp
             ) {
                 Row(
@@ -107,7 +99,7 @@ fun GroupDetailsScreen(
                         Icon(
                             imageVector = Icons.AutoMirrored.Filled.KeyboardArrowLeft,
                             contentDescription = "Назад",
-                            tint = TextPrimary,
+                            tint = DelilkaPalette.TextPrimary,
                             modifier = Modifier.size(28.dp)
                         )
                     }
@@ -128,7 +120,7 @@ fun GroupDetailsScreen(
                             text = details.name,
                             fontSize = 22.sp,
                             fontWeight = FontWeight.Bold,
-                            color = TextPrimary,
+                            color = DelilkaPalette.TextPrimary,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
@@ -136,7 +128,7 @@ fun GroupDetailsScreen(
                         Text(
                             text = details.subtitle,
                             fontSize = 13.sp,
-                            color = TextSecondary
+                            color = DelilkaPalette.TextSecondary
                         )
                     }
                 }
@@ -146,8 +138,8 @@ fun GroupDetailsScreen(
             FloatingActionButton(
                 onClick = onAddExpenseClick,
                 shape = CircleShape,
-                containerColor = PrimaryPurple,
-                contentColor = Color.White,
+                containerColor = DelilkaPalette.Primary,
+                contentColor = DelilkaPalette.Surface,
                 modifier = Modifier.size(60.dp)
             ) {
                 Icon(
@@ -161,7 +153,11 @@ fun GroupDetailsScreen(
             AppBottomBar(
                 selectedTab = MainTab.Groups,
                 onTabSelected = { tab ->
-                    if (tab == MainTab.Groups) onGroupsTabClick()
+                    when (tab) {
+                        MainTab.Groups -> Unit
+                        MainTab.History -> onHistoryTabClick()
+                        MainTab.Profile -> onProfileTabClick()
+                    }
                 }
             )
         }
@@ -174,14 +170,7 @@ fun GroupDetailsScreen(
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             item {
-                SummaryBalanceCard(
-                    youOweMinor = details.youOweMinor,
-                    owedToYouMinor = details.owedToYouMinor
-                )
-            }
-
-            item {
-                InviteLinkBar(
+                InviteLinkSection(
                     inviteLink = details.inviteLink,
                     onCopyClick = {
                         val clipboard =
@@ -192,6 +181,13 @@ fun GroupDetailsScreen(
                         Toast.makeText(context, "Ссылка скопирована", Toast.LENGTH_SHORT).show()
                     },
                     onRegenerateClick = onRegenerateLinkClick
+                )
+            }
+
+            item {
+                SummaryBalanceCard(
+                    youOweMinor = details.youOweMinor,
+                    owedToYouMinor = details.owedToYouMinor
                 )
             }
 
@@ -207,16 +203,16 @@ fun GroupDetailsScreen(
                         text = "Баланс",
                         fontSize = 20.sp,
                         fontWeight = FontWeight.Bold,
-                        color = TextPrimary
+                        color = DelilkaPalette.TextPrimary
                     )
                     Text(
                         text = "+ Участник",
                         fontSize = 14.sp,
                         fontWeight = FontWeight.SemiBold,
-                        color = PrimaryPurple,
+                        color = DelilkaPalette.Primary,
                         modifier = Modifier
                             .clip(RoundedCornerShape(12.dp))
-                            .background(SoftPurpleBg)
+                            .background(DelilkaPalette.PrimaryLight)
                             .clickable {
                                 newMemberName = ""
                                 showAddMemberDialog = true
@@ -232,14 +228,14 @@ fun GroupDetailsScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(18.dp))
-                            .background(Color.White)
+                            .background(DelilkaPalette.Surface)
                             .padding(20.dp),
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
                             text = "Все расчёты закрыты — нажмите +, чтобы добавить трату",
                             fontSize = 14.sp,
-                            color = TextSecondary
+                            color = DelilkaPalette.TextSecondary
                         )
                     }
                 }
@@ -250,7 +246,7 @@ fun GroupDetailsScreen(
                 ) { item ->
                     MemberBalanceRow(
                         item = item,
-                        onDeleteClick = { memberToDelete = item }
+                        onMemberClick = onMemberClick
                     )
                 }
             }
@@ -278,7 +274,7 @@ fun GroupDetailsScreen(
                             }
                         }
                     ) {
-                        Text("Добавить")
+                        Text("Добавить", color = DelilkaPalette.Primary)
                     }
                 },
                 dismissButton = {
@@ -288,38 +284,70 @@ fun GroupDetailsScreen(
                 }
             )
         }
+    }
+}
 
-        val targetMember = memberToDelete
-        if (targetMember != null) {
-            AlertDialog(
-                onDismissRequest = { memberToDelete = null },
-                title = { Text("Удалить участника?") },
-                text = {
-                    Text(
-                        text = if (targetMember.balanceMinor != 0L) {
-                            "Удалить «${targetMember.member.name}» из группы? Если по участнику есть незакрытые траты или долги, сервер может отклонить удаление."
-                        } else {
-                            "Удалить «${targetMember.member.name}» из группы?"
-                        }
-                    )
-                },
-                confirmButton = {
-                    TextButton(
-                        onClick = {
-                            val id = targetMember.member.id
-                            memberToDelete = null
-                            onRemoveMemberClick(id)
-                        }
-                    ) {
-                        Text("Удалить", color = RedDebt)
-                    }
-                },
-                dismissButton = {
-                    TextButton(onClick = { memberToDelete = null }) {
-                        Text("Отмена")
-                    }
-                }
+@Composable
+private fun InviteLinkSection(
+    inviteLink: String,
+    onCopyClick: () -> Unit,
+    onRegenerateClick: () -> Unit
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(
+            text = "Поделись ссылкой, чтобы пригласить участников в группу",
+            fontSize = 13.sp,
+            color = DelilkaPalette.TextSecondary
+        )
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(14.dp))
+                .background(DelilkaPalette.Surface)
+                .border(1.dp, DelilkaPalette.Border, RoundedCornerShape(14.dp))
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = inviteLink,
+                fontSize = 14.sp,
+                color = DelilkaPalette.Primary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
             )
+            Spacer(modifier = Modifier.width(8.dp))
+            Box(
+                modifier = Modifier
+                    .size(34.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(DelilkaPalette.PrimaryLight)
+                    .clickable(onClick = onCopyClick),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.ContentCopy,
+                    contentDescription = "Скопировать ссылку",
+                    tint = DelilkaPalette.Primary,
+                    modifier = Modifier.size(16.dp)
+                )
+            }
+            Spacer(modifier = Modifier.width(6.dp))
+            Box(
+                modifier = Modifier
+                    .size(34.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(DelilkaPalette.Background)
+                    .clickable(onClick = onRegenerateClick),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.Refresh,
+                    contentDescription = "Обновить ссылку",
+                    tint = DelilkaPalette.TextSecondary,
+                    modifier = Modifier.size(16.dp)
+                )
+            }
         }
     }
 }
@@ -335,11 +363,11 @@ private fun SummaryBalanceCard(
             .shadow(
                 elevation = 8.dp,
                 shape = RoundedCornerShape(20.dp),
-                ambientColor = Color(0xFF8B88FF).copy(alpha = 0.14f),
-                spotColor = Color(0xFF8B88FF).copy(alpha = 0.14f)
+                ambientColor = DelilkaPalette.Primary.copy(alpha = 0.14f),
+                spotColor = DelilkaPalette.Primary.copy(alpha = 0.14f)
             )
             .clip(RoundedCornerShape(20.dp))
-            .background(Color.White)
+            .background(DelilkaPalette.Surface)
             .padding(vertical = 20.dp, horizontal = 20.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -347,14 +375,14 @@ private fun SummaryBalanceCard(
             Text(
                 text = "Ты должен",
                 fontSize = 13.sp,
-                color = TextSecondary
+                color = DelilkaPalette.TextSecondary
             )
             Spacer(modifier = Modifier.height(6.dp))
             Text(
                 text = formatRublesWhole(youOweMinor),
                 fontSize = 26.sp,
                 fontWeight = FontWeight.Bold,
-                color = RedDebt
+                color = DelilkaPalette.DebtText
             )
         }
 
@@ -362,7 +390,7 @@ private fun SummaryBalanceCard(
             modifier = Modifier
                 .width(1.dp)
                 .height(48.dp)
-                .background(Color(0xFFEBEDF5))
+                .background(DelilkaPalette.Divider)
         )
 
         Spacer(modifier = Modifier.width(20.dp))
@@ -371,78 +399,14 @@ private fun SummaryBalanceCard(
             Text(
                 text = "Тебе должны",
                 fontSize = 13.sp,
-                color = TextSecondary
+                color = DelilkaPalette.TextSecondary
             )
             Spacer(modifier = Modifier.height(6.dp))
             Text(
                 text = formatRublesWhole(owedToYouMinor),
                 fontSize = 26.sp,
                 fontWeight = FontWeight.Bold,
-                color = GreenCredit
-            )
-        }
-    }
-}
-
-@Composable
-private fun InviteLinkBar(
-    inviteLink: String,
-    onCopyClick: () -> Unit,
-    onRegenerateClick: () -> Unit
-) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
-            .background(Color.White)
-            .padding(horizontal = 14.dp, vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Icon(
-            imageVector = Icons.Outlined.Link,
-            contentDescription = null,
-            tint = PrimaryPurple,
-            modifier = Modifier.size(18.dp)
-        )
-        Spacer(modifier = Modifier.width(8.dp))
-        Text(
-            text = inviteLink,
-            fontSize = 13.sp,
-            color = TextSecondary,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f)
-        )
-        Spacer(modifier = Modifier.width(8.dp))
-        Box(
-            modifier = Modifier
-                .size(34.dp)
-                .clip(RoundedCornerShape(10.dp))
-                .background(SoftPurpleBg)
-                .clickable(onClick = onCopyClick),
-            contentAlignment = Alignment.Center
-        ) {
-            Icon(
-                imageVector = Icons.Outlined.ContentCopy,
-                contentDescription = "Скопировать ссылку",
-                tint = PrimaryPurple,
-                modifier = Modifier.size(16.dp)
-            )
-        }
-        Spacer(modifier = Modifier.width(6.dp))
-        Box(
-            modifier = Modifier
-                .size(34.dp)
-                .clip(RoundedCornerShape(10.dp))
-                .background(Color(0xFFF4F5F9))
-                .clickable(onClick = onRegenerateClick),
-            contentAlignment = Alignment.Center
-        ) {
-            Icon(
-                imageVector = Icons.Outlined.Refresh,
-                contentDescription = "Обновить ссылку",
-                tint = TextSecondary,
-                modifier = Modifier.size(16.dp)
+                color = DelilkaPalette.CreditText
             )
         }
     }
@@ -451,11 +415,13 @@ private fun InviteLinkBar(
 @Composable
 private fun MemberBalanceRow(
     item: MemberBalanceUi,
-    onDeleteClick: () -> Unit
+    onMemberClick: (String) -> Unit
 ) {
-    val isOwedToYou = item.balanceMinor > 0L
-    val subtitle = if (isOwedToYou) "Тебе должны" else "Ты должен"
-    val amountColor = if (isOwedToYou) GreenCredit else RedDebt
+    val (subtitle, amountColor) = when {
+        item.balanceMinor > 0L -> "Тебе должны" to DelilkaPalette.CreditText
+        item.balanceMinor < 0L -> "Ты должен" to DelilkaPalette.DebtText
+        else -> "В расчёте" to DelilkaPalette.TextSecondary
+    }
 
     Row(
         modifier = Modifier
@@ -463,28 +429,19 @@ private fun MemberBalanceRow(
             .shadow(
                 elevation = 6.dp,
                 shape = RoundedCornerShape(18.dp),
-                ambientColor = Color(0xFF8B88FF).copy(alpha = 0.10f),
-                spotColor = Color(0xFF8B88FF).copy(alpha = 0.10f)
+                ambientColor = DelilkaPalette.Primary.copy(alpha = 0.10f),
+                spotColor = DelilkaPalette.Primary.copy(alpha = 0.10f)
             )
             .clip(RoundedCornerShape(18.dp))
-            .background(Color.White)
-            .padding(start = 16.dp, end = 8.dp, top = 14.dp, bottom = 14.dp),
+            .background(DelilkaPalette.Surface)
+            .clickable { onMemberClick(item.member.id) }
+            .padding(horizontal = 16.dp, vertical = 14.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Box(
-            modifier = Modifier
-                .size(44.dp)
-                .clip(CircleShape)
-                .background(item.member.badgeColor),
-            contentAlignment = Alignment.Center
-        ) {
-            Text(
-                text = item.member.initials,
-                fontSize = 16.sp,
-                fontWeight = FontWeight.SemiBold,
-                color = TextPrimary
-            )
-        }
+        MemberBadgeAvatar(
+            initials = item.member.initials,
+            badgeColor = item.member.badgeColor
+        )
 
         Spacer(modifier = Modifier.width(12.dp))
 
@@ -493,13 +450,13 @@ private fun MemberBalanceRow(
                 text = item.member.name,
                 fontSize = 16.sp,
                 fontWeight = FontWeight.SemiBold,
-                color = TextPrimary
+                color = DelilkaPalette.TextPrimary
             )
             Spacer(modifier = Modifier.height(2.dp))
             Text(
                 text = subtitle,
                 fontSize = 13.sp,
-                color = TextSecondary
+                color = DelilkaPalette.TextSecondary
             )
         }
 
@@ -509,21 +466,13 @@ private fun MemberBalanceRow(
             fontWeight = FontWeight.Bold,
             color = amountColor
         )
-
-        IconButton(onClick = onDeleteClick) {
-            Icon(
-                imageVector = Icons.Outlined.Delete,
-                contentDescription = "Удалить участника",
-                tint = TextSecondary,
-                modifier = Modifier.size(20.dp)
-            )
-        }
     }
 }
 
 private fun formatRublesWhole(minor: Long): String {
-    val rubles = minor / 100
-    val kopeks = minor % 100
+    val safeMinor = abs(minor)
+    val rubles = safeMinor / 100
+    val kopeks = safeMinor % 100
     return if (kopeks == 0L) "$rubles ₽" else "$rubles,${kopeks.toString().padStart(2, '0')} ₽"
 }
 
@@ -534,20 +483,20 @@ fun GroupDetailsScreenPreview() {
         id = "m-1",
         name = "Вы",
         initials = "В",
-        badgeColor = Color(0xFFCFF5E7),
+        badgeColor = DelilkaPalette.AvatarMintBg,
         isCurrentUser = true
     )
     val memberAlex = GroupMemberUi(
         id = "m-2",
         name = "Саша",
         initials = "С",
-        badgeColor = Color(0xFFE0DEFF)
+        badgeColor = DelilkaPalette.AvatarLavenderBg
     )
     val memberMasha = GroupMemberUi(
         id = "m-3",
         name = "Маша",
         initials = "М",
-        badgeColor = Color(0xFFFCE2C4)
+        badgeColor = DelilkaPalette.AvatarPeachBg
     )
 
     val sampleDetails = GroupDetails(

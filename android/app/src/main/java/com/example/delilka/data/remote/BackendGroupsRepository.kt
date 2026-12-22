@@ -8,9 +8,9 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.update
-import java.util.concurrent.ConcurrentHashMap
+import java.util.UUID
 import kotlin.math.abs
 
 class BackendGroupsRepository(
@@ -30,31 +30,130 @@ class BackendGroupsRepository(
     override val groups: StateFlow<List<GroupItemUi>> = _groups.asStateFlow()
 
     private val snapshotsByGroup = MutableStateFlow(emptyMap<String, GroupSnapshotDto>())
-    private val inviteLinksByGroup = ConcurrentHashMap<String, String>()
+    private val inviteLinksByGroup = MutableStateFlow(emptyMap<String, String>())
+    private val closedExpenseIdsByGroup = MutableStateFlow(emptyMap<String, Set<String>>())
+    private val zeroedMemberIdsByGroup = MutableStateFlow(emptyMap<String, Set<String>>())
+
+    fun groupNameOrDefault(groupId: String): String =
+        snapshotsByGroup.value[groupId]?.group?.name?.ifBlank { "Группа" } ?: "Группа"
+
+    suspend fun markMemberPaidZero(
+        groupId: String,
+        memberId: String,
+        tryBackendDeleteExpenses: Boolean = false
+    ) {
+        // 1. Сразу фиксируем локальное обнуление, чтобы баланс стал 0 с первого клика
+        zeroedMemberIdsByGroup.update { map ->
+            val updated = map[groupId].orEmpty() + memberId
+            map + (groupId to updated)
+        }
+
+        val snapshot = snapshotsByGroup.value[groupId]
+        if (snapshot != null) {
+            val closedIds = closedExpenseIdsByGroup.value[groupId].orEmpty()
+            val relatedExpenseIds = snapshot.expenses
+                .filter { expense ->
+                    expense.id !in closedIds && (
+                            expense.createdBy == memberId ||
+                                    expense.data.contributions.any { it.memberId == memberId } ||
+                                    expense.data.shares.any { it.memberId == memberId }
+                            )
+                }
+                .map { it.id }
+
+            if (relatedExpenseIds.isNotEmpty()) {
+                closedExpenseIdsByGroup.update { map ->
+                    val updated = map[groupId].orEmpty() + relatedExpenseIds
+                    map + (groupId to updated)
+                }
+            }
+
+            if (tryBackendDeleteExpenses) {
+                for (expenseId in relatedExpenseIds) {
+                    runCatching {
+                        deleteExpense(
+                            groupId = groupId,
+                            expenseId = expenseId,
+                            allowLocalFallback = true,
+                            refreshAfterSuccess = true
+                        )
+                    }
+                }
+            }
+            syncGroupItemFromSnapshot(snapshot)
+        }
+    }
+
+    suspend fun closeLatestExpense(groupId: String): Pair<String, Boolean>? {
+        val snapshot = snapshotsByGroup.value[groupId] ?: refreshSnapshot(groupId)
+        val closedIds = closedExpenseIdsByGroup.value[groupId].orEmpty()
+        val target = snapshot.expenses.firstOrNull { it.id !in closedIds } ?: return null
+        val closedLocally = deleteExpense(
+            groupId = groupId,
+            expenseId = target.id,
+            allowLocalFallback = true
+        )
+        return target.data.title to closedLocally
+    }
+
+    fun markExpenseClosedLocally(groupId: String, expenseId: String) {
+        closedExpenseIdsByGroup.update { map ->
+            val updated = map[groupId].orEmpty() + expenseId
+            map + (groupId to updated)
+        }
+    }
+
+    fun reopenExpenseLocally(groupId: String, expenseId: String) {
+        closedExpenseIdsByGroup.update { map ->
+            val updated = map[groupId].orEmpty() - expenseId
+            map + (groupId to updated)
+        }
+    }
 
     suspend fun refreshGroups() {
         val groupDtos = apiClient.getGroups(archived = false)
         val currentUserId = sessionStore.getSession()?.userId
+        val links = inviteLinksByGroup.value
+        val closedByGroup = closedExpenseIdsByGroup.value
+        val zeroedByGroup = zeroedMemberIdsByGroup.value
 
         val items = groupDtos.map { dto ->
             val cachedSnapshot = snapshotsByGroup.value[dto.id]
-            val netMinor = if (cachedSnapshot != null) {
-                val details = SnapshotBalanceCalculator.buildDetails(
-                    snapshot = cachedSnapshot,
-                    currentUserId = currentUserId,
-                    inviteLink = inviteLinksByGroup[dto.id]
-                )
-                details.owedToYouMinor - details.youOweMinor
+            val snapshot = if (cachedSnapshot == null || cachedSnapshot.group.revision != dto.revision) {
+                runCatching { apiClient.getSnapshot(dto.id) }.getOrNull()?.also { fresh ->
+                    snapshotsByGroup.update { it + (dto.id to fresh) }
+                } ?: cachedSnapshot
             } else {
-                0L
+                cachedSnapshot
             }
+
+            val details = if (snapshot != null) {
+                val effectiveSnapshot = filterClosedExpenses(snapshot, closedByGroup[dto.id].orEmpty())
+                applyZeroedMembers(
+                    details = SnapshotBalanceCalculator.buildDetails(
+                        snapshot = effectiveSnapshot,
+                        currentUserId = currentUserId,
+                        inviteLink = links[dto.id]
+                    ),
+                    zeroedMemberIds = zeroedByGroup[dto.id].orEmpty()
+                )
+            } else {
+                null
+            }
+
+            val owedToYouMinor = details?.owedToYouMinor ?: 0L
+            val youOweMinor = details?.youOweMinor ?: 0L
+            val netMinor = owedToYouMinor - youOweMinor
+
             GroupItemUi(
                 id = dto.id,
                 name = dto.name,
                 emoji = resolveEmoji(dto.name),
                 iconBgColor = palette[abs(dto.id.hashCode()) % palette.size],
-                membersCount = cachedSnapshot?.members?.count { it.state == "active" } ?: 1,
+                membersCount = snapshot?.members?.count { it.state == "active" } ?: 1,
                 myBalanceMinor = netMinor,
+                owedToYouMinor = owedToYouMinor,
+                youOweMinor = youOweMinor,
                 avatarUri = null
             )
         }
@@ -69,13 +168,20 @@ class BackendGroupsRepository(
     }
 
     override fun observeGroupDetails(groupId: String): Flow<GroupDetails?> {
-        return snapshotsByGroup.map { map ->
-            val snapshot = map[groupId] ?: return@map null
-            SnapshotBalanceCalculator.buildDetails(
-                snapshot = snapshot,
+        return combine(
+            snapshotsByGroup,
+            inviteLinksByGroup,
+            closedExpenseIdsByGroup,
+            zeroedMemberIdsByGroup
+        ) { snapshots, links, closedMap, zeroedMap ->
+            val rawSnapshot = snapshots[groupId] ?: return@combine null
+            val effectiveSnapshot = filterClosedExpenses(rawSnapshot, closedMap[groupId].orEmpty())
+            val built = SnapshotBalanceCalculator.buildDetails(
+                snapshot = effectiveSnapshot,
                 currentUserId = sessionStore.getSession()?.userId,
-                inviteLink = inviteLinksByGroup[groupId]
+                inviteLink = links[groupId]
             )
+            applyZeroedMembers(built, zeroedMap[groupId].orEmpty())
         }
     }
 
@@ -91,6 +197,8 @@ class BackendGroupsRepository(
                 iconBgColor = palette[abs(created.id.hashCode()) % palette.size],
                 membersCount = 1,
                 myBalanceMinor = 0L,
+                owedToYouMinor = 0L,
+                youOweMinor = 0L,
                 avatarUri = avatarUri
             )
     }
@@ -121,12 +229,14 @@ class BackendGroupsRepository(
             paidByMemberId = payerId,
             splitBetweenMemberIds = targetIds
         )
+        val key = UUID.randomUUID().toString()
 
         try {
             apiClient.createExpense(
                 groupId = groupId,
                 ifMatchEtag = snapshot.etag,
-                expense = expenseData
+                expense = expenseData,
+                idempotencyKey = key
             )
         } catch (e: ApiHttpException) {
             if (e.statusCode == 412) {
@@ -134,15 +244,65 @@ class BackendGroupsRepository(
                 apiClient.createExpense(
                     groupId = groupId,
                     ifMatchEtag = snapshot.etag,
-                    expense = expenseData
+                    expense = expenseData,
+                    idempotencyKey = key
                 )
             } else {
                 throw e
             }
         }
 
+        // Новая трата отменяет прошлое локальное обнуление участников этой группы
+        zeroedMemberIdsByGroup.update { it - groupId }
         refreshSnapshot(groupId)
         refreshGroups()
+    }
+
+    suspend fun deleteExpense(
+        groupId: String,
+        expenseId: String,
+        allowLocalFallback: Boolean = true,
+        refreshAfterSuccess: Boolean = true
+    ): Boolean {
+        var snapshot = snapshotsByGroup.value[groupId] ?: refreshSnapshot(groupId)
+        val key = UUID.randomUUID().toString()
+
+        return try {
+            apiClient.deleteExpense(
+                groupId = groupId,
+                expenseId = expenseId,
+                ifMatchEtag = snapshot.etag,
+                idempotencyKey = key
+            )
+            reopenExpenseLocally(groupId, expenseId)
+            if (refreshAfterSuccess) {
+                refreshSnapshot(groupId)
+                refreshGroups()
+            }
+            false
+        } catch (e: ApiHttpException) {
+            if (e.statusCode == 412) {
+                snapshot = refreshSnapshot(groupId)
+                apiClient.deleteExpense(
+                    groupId = groupId,
+                    expenseId = expenseId,
+                    ifMatchEtag = snapshot.etag,
+                    idempotencyKey = key
+                )
+                reopenExpenseLocally(groupId, expenseId)
+                if (refreshAfterSuccess) {
+                    refreshSnapshot(groupId)
+                    refreshGroups()
+                }
+                false
+            } else if (allowLocalFallback && (e.statusCode == 403 || e.statusCode == 404)) {
+                markExpenseClosedLocally(groupId, expenseId)
+                snapshotsByGroup.value[groupId]?.let(::syncGroupItemFromSnapshot)
+                true
+            } else {
+                throw e
+            }
+        }
     }
 
     suspend fun addMember(groupId: String, name: String): MemberDto {
@@ -174,11 +334,95 @@ class BackendGroupsRepository(
         return created
     }
 
-    override suspend fun regenerateInviteLink(groupId: String): String {
-        val invitation = apiClient.createInvitation(groupId)
-        inviteLinksByGroup[groupId] = invitation.url
-        snapshotsByGroup.update { it.toMap() }
+    suspend fun removeMember(
+        groupId: String,
+        memberId: String,
+        idempotencyKey: String? = null
+    ) {
+        var snapshot = snapshotsByGroup.value[groupId] ?: refreshSnapshot(groupId)
+        val key = idempotencyKey ?: UUID.randomUUID().toString()
+
+        try {
+            apiClient.removeMember(
+                groupId = groupId,
+                memberId = memberId,
+                ifMatchEtag = snapshot.etag,
+                idempotencyKey = key
+            )
+        } catch (e: ApiHttpException) {
+            if (e.statusCode == 412) {
+                snapshot = refreshSnapshot(groupId)
+                apiClient.removeMember(
+                    groupId = groupId,
+                    memberId = memberId,
+                    ifMatchEtag = snapshot.etag,
+                    idempotencyKey = key
+                )
+            } else {
+                throw e
+            }
+        }
+
+        zeroedMemberIdsByGroup.update { map ->
+            val updated = map[groupId].orEmpty() - memberId
+            if (updated.isEmpty()) map - groupId else map + (groupId to updated)
+        }
+        refreshSnapshot(groupId)
+        refreshGroups()
+    }
+
+    override suspend fun regenerateInviteLink(groupId: String): String =
+        regenerateInviteLink(groupId = groupId, idempotencyKey = UUID.randomUUID().toString())
+
+    suspend fun regenerateInviteLink(
+        groupId: String,
+        idempotencyKey: String
+    ): String {
+        val invitation = apiClient.createInvitation(
+            groupId = groupId,
+            idempotencyKey = idempotencyKey
+        )
+        inviteLinksByGroup.update { it + (groupId to invitation.url) }
         return invitation.url
+    }
+
+    suspend fun createLinkInvitation(groupId: String, memberId: String): InvitationDto =
+        apiClient.createLinkInvitation(groupId = groupId, memberId = memberId)
+
+    suspend fun getInvitationPreview(invitationCode: String): InvitationPreviewDto =
+        apiClient.getInvitationPreview(invitationCode = invitationCode)
+
+    suspend fun acceptInvitation(invitationCode: String): InvitationResultDto {
+        val result = apiClient.acceptInvitation(invitationCode = invitationCode)
+        runCatching { refreshGroups() }
+        return result
+    }
+
+    private fun applyZeroedMembers(
+        details: GroupDetails,
+        zeroedMemberIds: Set<String>
+    ): GroupDetails {
+        if (zeroedMemberIds.isEmpty()) return details
+        val updatedBalances = details.balances.map { item ->
+            if (item.member.id in zeroedMemberIds) item.copy(balanceMinor = 0L) else item
+        }
+        val owedToYou = updatedBalances.filter { it.balanceMinor > 0L }.sumOf { it.balanceMinor }
+        val youOwe = updatedBalances.filter { it.balanceMinor < 0L }.sumOf { -it.balanceMinor }
+        return details.copy(
+            balances = updatedBalances,
+            owedToYouMinor = owedToYou,
+            youOweMinor = youOwe
+        )
+    }
+
+    private fun filterClosedExpenses(
+        snapshot: GroupSnapshotDto,
+        closedIds: Set<String>
+    ): GroupSnapshotDto {
+        if (closedIds.isEmpty()) return snapshot
+        return snapshot.copy(
+            expenses = snapshot.expenses.filterNot { it.id in closedIds }
+        )
     }
 
     private fun buildEqualExpenseData(
@@ -207,7 +451,7 @@ class BackendGroupsRepository(
             title = title,
             amountMinor = amountMinor,
             currency = "RUB",
-            category = "other", // <-- проверь по /docs допустимое значение и убедись, что DTO сериализует это поле
+            category = null,
             contributions = listOf(
                 ContributionDto(memberId = paidByMemberId, amountMinor = amountMinor)
             ),
@@ -216,36 +460,17 @@ class BackendGroupsRepository(
         )
     }
 
-    suspend fun removeMember(groupId: String, memberId: String) {
-        var snapshot = snapshotsByGroup.value[groupId] ?: refreshSnapshot(groupId)
-        try {
-            apiClient.removeMember(
-                groupId = groupId,
-                memberId = memberId,
-                ifMatchEtag = snapshot.etag
-            )
-        } catch (e: ApiHttpException) {
-            if (e.statusCode == 412) {
-                snapshot = refreshSnapshot(groupId)
-                apiClient.removeMember(
-                    groupId = groupId,
-                    memberId = memberId,
-                    ifMatchEtag = snapshot.etag
-                )
-            } else {
-                throw e
-            }
-        }
-
-        refreshSnapshot(groupId)
-        refreshGroups()
-    }
-
     private fun syncGroupItemFromSnapshot(snapshot: GroupSnapshotDto) {
-        val details = SnapshotBalanceCalculator.buildDetails(
-            snapshot = snapshot,
-            currentUserId = sessionStore.getSession()?.userId,
-            inviteLink = inviteLinksByGroup[snapshot.group.id]
+        val closedIds = closedExpenseIdsByGroup.value[snapshot.group.id].orEmpty()
+        val zeroedIds = zeroedMemberIdsByGroup.value[snapshot.group.id].orEmpty()
+        val effectiveSnapshot = filterClosedExpenses(snapshot, closedIds)
+        val details = applyZeroedMembers(
+            details = SnapshotBalanceCalculator.buildDetails(
+                snapshot = effectiveSnapshot,
+                currentUserId = sessionStore.getSession()?.userId,
+                inviteLink = inviteLinksByGroup.value[snapshot.group.id]
+            ),
+            zeroedMemberIds = zeroedIds
         )
         val netMinor = details.owedToYouMinor - details.youOweMinor
         val activeCount = snapshot.members.count { it.state == "active" }
@@ -258,7 +483,9 @@ class BackendGroupsRepository(
                     item.copy(
                         name = snapshot.group.name,
                         membersCount = activeCount,
-                        myBalanceMinor = netMinor
+                        myBalanceMinor = netMinor,
+                        owedToYouMinor = details.owedToYouMinor,
+                        youOweMinor = details.youOweMinor
                     )
                 } else {
                     item

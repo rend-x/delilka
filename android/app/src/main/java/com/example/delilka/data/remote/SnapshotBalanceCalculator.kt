@@ -16,7 +16,11 @@ object SnapshotBalanceCalculator {
         Color(0xFFCFF5E7)
     )
 
-    fun mapMembers(members: List<MemberDto>, currentUserId: String?): List<GroupMemberUi> {
+    fun mapMembers(
+        members: List<MemberDto>,
+        currentUserId: String?,
+        ownerMemberId: String
+    ): List<GroupMemberUi> {
         return members.mapIndexed { index, dto ->
             val isMe = currentUserId != null && dto.userId == currentUserId
             val cleanName = if (isMe) "Ты (${dto.name})" else dto.name
@@ -40,44 +44,65 @@ object SnapshotBalanceCalculator {
         currentUserId: String?,
         inviteLink: String?
     ): GroupDetails {
-        val uiMembers = mapMembers(snapshot.members, currentUserId)
+        val uiMembers = mapMembers(snapshot.members, currentUserId, snapshot.group.ownerMemberId)
         val meMember = uiMembers.firstOrNull { it.isCurrentUser }
-            ?: uiMembers.firstOrNull { it.id == snapshot.group.ownerMemberId }
-
-        // Нетто-баланс каждого участника в группе: paid - share + confirmed repayments adjustments
-        val netByMember = snapshot.members.associate { it.id to 0L }.toMutableMap()
-
-        for (expense in snapshot.expenses) {
-            if (expense.deletedAt != null) continue
-            for (c in expense.data.contributions) {
-                netByMember[c.memberId] = (netByMember[c.memberId] ?: 0L) + c.amountMinor
-            }
-            for (s in expense.data.shares) {
-                netByMember[s.memberId] = (netByMember[s.memberId] ?: 0L) - s.amountMinor
-            }
-        }
-
-        // Подтверждённые возвраты уменьшают долг отправителя и уменьшают требование получателя
-        for (repayment in snapshot.repayments) {
-            if (repayment.status == "confirmed") {
-                netByMember[repayment.senderMemberId] =
-                    (netByMember[repayment.senderMemberId] ?: 0L) + repayment.amountMinor
-                netByMember[repayment.recipientMemberId] =
-                    (netByMember[repayment.recipientMemberId] ?: 0L) - repayment.amountMinor
-            }
-        }
-
         val myId = meMember?.id
-        val memberBalances = if (myId != null) {
-            uiMembers
-                .filter { it.id != myId }
-                .mapNotNull { member ->
-                    val raw = netByMember[member.id] ?: 0L
-                    if (raw == 0L) null else MemberBalanceUi(member = member, balanceMinor = raw)
-                }
+
+        val pairwiseRelativeToMe = if (myId == null) {
+            emptyMap()
         } else {
-            emptyList()
+            PairwiseDebtCalculator.balancesRelativeTo(
+                myId = myId,
+                expenses = snapshot.expenses
+                    .filter { it.deletedAt == null }
+                    .map { expense ->
+                        PairwiseDebtCalculator.Expense(
+                            contributions = expense.data.contributions.map {
+                                PairwiseDebtCalculator.Part(it.memberId, it.amountMinor)
+                            },
+                            shares = expense.data.shares.map {
+                                PairwiseDebtCalculator.Part(it.memberId, it.amountMinor)
+                            }
+                        )
+                    },
+                repayments = snapshot.repayments
+                    .filter { it.status == "confirmed" }
+                    .map {
+                        PairwiseDebtCalculator.Repayment(
+                            senderId = it.senderMemberId,
+                            recipientId = it.recipientMemberId,
+                            amountMinor = it.amountMinor
+                        )
+                    }
+            )
         }
+
+        val memberBalances = uiMembers
+            .filter { it.id != myId }
+            .map { member ->
+                MemberBalanceUi(
+                    member = member,
+                    balanceMinor = pairwiseRelativeToMe[member.id] ?: 0L
+                )
+            }
+            .sortedWith { a, b ->
+                val groupA = when {
+                    a.balanceMinor > 0L -> 0
+                    a.balanceMinor < 0L -> 1
+                    else -> 2
+                }
+                val groupB = when {
+                    b.balanceMinor > 0L -> 0
+                    b.balanceMinor < 0L -> 1
+                    else -> 2
+                }
+                if (groupA != groupB) return@sortedWith groupA.compareTo(groupB)
+
+                val absCmp = abs(b.balanceMinor).compareTo(abs(a.balanceMinor))
+                if (absCmp != 0) return@sortedWith absCmp
+
+                a.member.name.compareTo(b.member.name)
+            }
 
         val owedToYou = memberBalances.filter { it.balanceMinor > 0L }.sumOf { it.balanceMinor }
         val youOwe = memberBalances.filter { it.balanceMinor < 0L }.sumOf { abs(it.balanceMinor) }

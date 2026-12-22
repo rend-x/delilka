@@ -9,4 +9,10 @@ sealed interface AppScreen : Screen {
     data object CreateGroup : AppScreen
     data class GroupSnapshot(val groupId: String) : AppScreen
     data class AddExpense(val groupId: String) : AppScreen
+
+    data class MemberProfile(
+        val groupId: String,
+        val memberId: String
+    ) : AppScreen
+    data object Profile : AppScreen
 }

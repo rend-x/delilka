@@ -8,6 +8,8 @@ data class GroupItemUi(
     val emoji: String,
     val iconBgColor: Color,
     val membersCount: Int,
-    val myBalanceMinor: Long, // > 0 тебе должны, < 0 ты должен, 0 всё оплачено
+    val myBalanceMinor: Long,
+    val owedToYouMinor: Long = 0L,
+    val youOweMinor: Long = 0L,
     val avatarUri: String? = null
 )

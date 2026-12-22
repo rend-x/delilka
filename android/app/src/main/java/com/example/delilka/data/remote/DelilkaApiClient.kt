@@ -65,9 +65,33 @@ class DelilkaApiClient(
             val updated = parseAuthSession(JSONObject(response.body))
             sessionStore.saveSession(updated)
             updated
-        } catch (_: Exception) {
-            sessionStore.clearSession()
+        } catch (e: ApiHttpException) {
+            if (e.statusCode == 401 || e.statusCode == 403) {
+                sessionStore.clearSession()
+            }
             null
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    suspend fun logout() = withContext(Dispatchers.IO) {
+        sessionStore.getSession() ?: return@withContext
+        try {
+            request(
+                method = "POST",
+                path = "/auth/logout",
+                body = null,
+                requiresAuth = true,
+                allowRetryAuth = false,
+                idempotencyKey = UUID.randomUUID().toString()
+            )
+        } catch (e: ApiHttpException) {
+            if (e.statusCode != 401) {
+                // 204/401 — выход завершён; остальные коды (429/5xx) не блокируют локальный логаут
+            }
+        } catch (_: Exception) {
+            // Без сети очищаем только локальные данные
         }
     }
 
@@ -120,58 +144,123 @@ class DelilkaApiClient(
     suspend fun createExpense(
         groupId: String,
         ifMatchEtag: String,
-        expense: ExpenseDataDto
+        expense: ExpenseDataDto,
+        idempotencyKey: String = UUID.randomUUID().toString()
     ): ExpenseDto = withContext(Dispatchers.IO) {
-        val contributionsJson = JSONArray().apply {
-            expense.contributions.forEach { c ->
-                put(JSONObject().put("member_id", c.memberId).put("amount_minor", c.amountMinor))
-            }
-        }
-        val sharesJson = JSONArray().apply {
-            expense.shares.forEach { s ->
-                put(
-                    JSONObject()
-                        .put("member_id", s.memberId)
-                        .put("amount_minor", s.amountMinor)
-                        .apply { if (s.weight != null) put("weight", s.weight) }
-                )
-            }
-        }
-        val payload = JSONObject()
-            .put("title", expense.title)
-            .put("amount_minor", expense.amountMinor)
-            .put("currency", expense.currency)
-            .put("contributions", contributionsJson)
-            .put("split_mode", expense.splitMode)
-            .put("shares", sharesJson)
-            .apply {
-                if (expense.receiptFileIds.isNotEmpty()) {
-                    put("receipt_file_ids", JSONArray(expense.receiptFileIds))
-                }
-            }
-
+        val payload = buildExpensePayload(expense)
         val response = request(
             method = "POST",
             path = "/groups/$groupId/expenses",
             body = payload.toString(),
             ifMatch = ensureQuotedEtag(ifMatchEtag),
-            idempotencyKey = UUID.randomUUID().toString()
+            idempotencyKey = idempotencyKey
         )
         parseExpense(JSONObject(response.body))
     }
 
-    suspend fun createInvitation(groupId: String): InvitationDto = withContext(Dispatchers.IO) {
+    suspend fun updateExpense(
+        groupId: String,
+        expenseId: String,
+        ifMatchEtag: String,
+        expense: ExpenseDataDto,
+        idempotencyKey: String = UUID.randomUUID().toString()
+    ): ExpenseDto = withContext(Dispatchers.IO) {
+        val payload = buildExpensePayload(expense)
+        val response = request(
+            method = "PUT",
+            path = "/groups/$groupId/expenses/$expenseId",
+            body = payload.toString(),
+            ifMatch = ensureQuotedEtag(ifMatchEtag),
+            idempotencyKey = idempotencyKey
+        )
+        parseExpense(JSONObject(response.body))
+    }
+
+    suspend fun deleteExpense(
+        groupId: String,
+        expenseId: String,
+        ifMatchEtag: String,
+        idempotencyKey: String = UUID.randomUUID().toString()
+    ): String? = withContext(Dispatchers.IO) {
+        val response = request(
+            method = "DELETE",
+            path = "/groups/$groupId/expenses/$expenseId",
+            ifMatch = ensureQuotedEtag(ifMatchEtag),
+            idempotencyKey = idempotencyKey
+        )
+        response.headers["ETag"]?.firstOrNull()
+    }
+
+    suspend fun createInvitation(
+        groupId: String,
+        idempotencyKey: String = UUID.randomUUID().toString(),
+        body: String? = null
+    ): InvitationDto = withContext(Dispatchers.IO) {
         val response = request(
             method = "POST",
             path = "/groups/$groupId/invitations",
-            body = "{}",
-            idempotencyKey = UUID.randomUUID().toString()
+            body = body,
+            idempotencyKey = idempotencyKey
         )
         val obj = JSONObject(response.body)
         InvitationDto(
             code = obj.getString("code"),
             url = obj.getString("url"),
             expiresAt = obj.getString("expires_at")
+        )
+    }
+
+    suspend fun createLinkInvitation(
+        groupId: String,
+        memberId: String,
+        idempotencyKey: String = UUID.randomUUID().toString()
+    ): InvitationDto = withContext(Dispatchers.IO) {
+        val response = request(
+            method = "POST",
+            path = "/groups/$groupId/members/$memberId/link-invitations",
+            body = "{}",
+            idempotencyKey = idempotencyKey
+        )
+        val obj = JSONObject(response.body)
+        InvitationDto(
+            code = obj.getString("code"),
+            url = obj.getString("url"),
+            expiresAt = obj.getString("expires_at")
+        )
+    }
+
+    suspend fun getInvitationPreview(invitationCode: String): InvitationPreviewDto =
+        withContext(Dispatchers.IO) {
+            val response = request(
+                method = "GET",
+                path = "/invitations/$invitationCode"
+            )
+            val obj = JSONObject(response.body)
+            InvitationPreviewDto(
+                groupId = obj.getString("group_id"),
+                groupName = obj.getString("group_name"),
+                kind = obj.getString("kind"),
+                memberName = obj.optString("member_name").takeIf { it.isNotEmpty() && it != "null" },
+                expiresAt = obj.getString("expires_at")
+            )
+        }
+
+    suspend fun acceptInvitation(
+        invitationCode: String,
+        idempotencyKey: String = UUID.randomUUID().toString()
+    ): InvitationResultDto = withContext(Dispatchers.IO) {
+        val response = request(
+            method = "POST",
+            path = "/invitations/$invitationCode/accept",
+            body = "{}",
+            idempotencyKey = idempotencyKey
+        )
+        val obj = JSONObject(response.body)
+        InvitationResultDto(
+            groupId = obj.getString("group_id"),
+            status = obj.getString("status"),
+            memberId = obj.optString("member_id").takeIf { it.isNotEmpty() && it != "null" },
+            linkRequestId = obj.optString("link_request_id").takeIf { it.isNotEmpty() && it != "null" }
         )
     }
 
@@ -189,6 +278,54 @@ class DelilkaApiClient(
             idempotencyKey = UUID.randomUUID().toString()
         )
         parseMember(JSONObject(response.body))
+    }
+
+    suspend fun removeMember(
+        groupId: String,
+        memberId: String,
+        ifMatchEtag: String,
+        idempotencyKey: String = UUID.randomUUID().toString()
+    ): String? = withContext(Dispatchers.IO) {
+        val response = request(
+            method = "DELETE",
+            path = "/groups/$groupId/members/$memberId",
+            ifMatch = ensureQuotedEtag(ifMatchEtag),
+            idempotencyKey = idempotencyKey
+        )
+        response.headers["ETag"]?.firstOrNull()
+    }
+
+    private fun buildExpensePayload(expense: ExpenseDataDto): JSONObject {
+        val contributionsJson = JSONArray().apply {
+            expense.contributions.forEach { c ->
+                put(JSONObject().put("member_id", c.memberId).put("amount_minor", c.amountMinor))
+            }
+        }
+        val sharesJson = JSONArray().apply {
+            expense.shares.forEach { s ->
+                put(
+                    JSONObject()
+                        .put("member_id", s.memberId)
+                        .put("amount_minor", s.amountMinor)
+                        .apply { if (s.weight != null) put("weight", s.weight) }
+                )
+            }
+        }
+        return JSONObject()
+            .put("title", expense.title)
+            .put("amount_minor", expense.amountMinor)
+            .put("currency", expense.currency)
+            .put("contributions", contributionsJson)
+            .put("split_mode", expense.splitMode)
+            .put("shares", sharesJson)
+            .apply {
+                if (expense.category != null) {
+                    put("category", expense.category)
+                }
+                if (expense.receiptFileIds.isNotEmpty()) {
+                    put("receipt_file_ids", JSONArray(expense.receiptFileIds))
+                }
+            }
     }
 
     private fun ensureQuotedEtag(etag: String): String {
@@ -229,18 +366,6 @@ class DelilkaApiClient(
             throw ApiHttpException(result.code, result.body)
         }
         return result
-    }
-
-    suspend fun removeMember(
-        groupId: String,
-        memberId: String,
-        ifMatchEtag: String
-    ): Unit = withContext(Dispatchers.IO) {
-        request(
-            method = "DELETE",
-            path = "/groups/$groupId/members/$memberId",
-            ifMatch = ensureQuotedEtag(ifMatchEtag)
-        )
     }
 
     private fun executeRaw(
@@ -286,7 +411,6 @@ class DelilkaApiClient(
             val normalizedHeaders = conn.headerFields
                 .filterKeys { it != null }
                 .mapKeys { it.key.lowercase() }
-            // Сохраняем ключ ETag в стандартном виде для чтения
             val headersWithEtag = normalizedHeaders.toMutableMap().apply {
                 normalizedHeaders["etag"]?.let { put("ETag", it) }
             }
